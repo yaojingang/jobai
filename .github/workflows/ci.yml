@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: hire
+          POSTGRES_PASSWORD: hire
+          POSTGRES_DB: hire_test
+        ports:
+          - 54339:5432
+        options: >-
+          --health-cmd "pg_isready -U hire -d hire_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Check frontend JavaScript syntax
+        run: |
+          node --check web/admin.js
+          node --check web/candidate.js
+
+      - name: Run unit & integration tests
+        env:
+          TEST_DATABASE_URL: postgres://hire:hire@127.0.0.1:54339/hire_test
+        run: npm test

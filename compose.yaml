@@ -1,0 +1,20 @@
+name: jobai
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: hire
+      POSTGRES_PASSWORD: hire
+      POSTGRES_DB: hire
+    ports:
+      - "127.0.0.1:54339:5432"
+    volumes:
+      - hire-pg:/var/lib/postgresql/data
+      - ./scripts/pg-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hire -d hire"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  hire-pg:

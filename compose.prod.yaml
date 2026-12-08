@@ -1,0 +1,43 @@
+name: jobai-prod
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hire
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hire_change_me}
+      POSTGRES_DB: hire
+    volumes:
+      - hire-pg-prod:/var/lib/postgresql/data
+      - ./scripts/pg-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hire -d hire"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: ${PORT:-8790}
+      DATABASE_URL: postgres://hire:${POSTGRES_PASSWORD:-hire_change_me}@postgres:5432/hire
+    ports:
+      - "127.0.0.1:${PORT:-8790}:${PORT:-8790}"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${PORT:-8790}/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  hire-pg-prod:

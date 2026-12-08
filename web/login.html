@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · JobAI 招聘中台</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f62fe'/%3E%3Cpath d='M16 7 7 11.5 16 16l9-4.5L16 7zm-9 9.5L16 21l9-4.5m-18 4L16 25l9-4.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/base.css">
+<style>
+  .auth-shell { display: flex; flex-direction: column; min-height: 100dvh; background: var(--color-wash); color: var(--color-ink); }
+  .auth-top { padding: 18px 28px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .auth-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--color-ink); }
+  .auth-brand-icon {
+    display: flex; align-items: center; justify-content: center; width: 32px; height: 32px;
+    border-radius: 10px; background: linear-gradient(to bottom right, #0f62fe, #4589ff);
+    box-shadow: 0 4px 14px -4px rgba(15, 98, 254, .55); color: #fff; flex-shrink: 0;
+  }
+  .auth-brand strong { display: block; font-size: 14.5px; font-weight: 700; letter-spacing: -.02em; line-height: 1.25; }
+  .auth-brand small { display: block; font-size: 9.5px; font-weight: 600; letter-spacing: .1em; color: var(--color-faint); }
+  .auth-center { display: grid; place-items: center; flex: 1; padding: 24px 16px; }
+  .auth-card { width: min(416px, 100%); padding: 32px; background: var(--color-surface); border: 1px solid var(--color-line); border-radius: 14px; }
+  .auth-card h1 { font-size: 22px; font-weight: 700; line-height: 33px; letter-spacing: -.02em; }
+  .auth-desc { margin-top: 8px; font-size: 12.5px; color: var(--color-sub); }
+  .auth-stack { margin-top: 24px; display: grid; gap: 14px; }
+  .auth-field { display: grid; gap: 8px; font-size: 12px; color: var(--color-sub); }
+  .auth-field .input { min-height: 40px; height: 40px; }
+  .auth-or { display: flex; align-items: center; gap: 12px; color: var(--color-faint); font-size: 11.5px; }
+  .auth-or::before, .auth-or::after { content: ""; flex: 1; height: 1px; background: var(--color-line); }
+  .auth-error { min-height: 18px; font-size: 12px; color: var(--color-danger-text); }
+  .auth-error:empty { display: none; }
+  .auth-foot { padding: 20px; text-align: center; font-size: 11.5px; color: var(--color-faint); }
+  .hide { display: none !important; }
+  @media (max-width: 480px) {
+    .auth-top { padding: 16px; }
+    .auth-card { padding: 24px; }
+  }
+</style>
+</head>
+<body>
+<div class="auth-shell">
+  <header class="auth-top">
+    <div class="auth-brand">
+      <span class="auth-brand-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+        </svg>
+      </span>
+      <span><strong>JobAI · 招聘中台</strong><small>JOBAI OSS</small></span>
+    </div>
+    <a class="btn btn-sm" href="/geo-ops">候选人岗位页 ↗</a>
+  </header>
+
+  <main class="auth-center">
+    <section class="auth-card">
+      <h1>登录招聘管理后台</h1>
+      <p class="auth-desc">查看 AI 初面候选人评分、维度分析与简历附件</p>
+      <div class="auth-stack">
+        <a class="btn btn-primary btn-lg hide" id="feishu" href="/api/admin/auth/feishu">使用飞书账号登录</a>
+        <div class="auth-or hide" id="or">或使用管理密码</div>
+        <form id="pwForm" class="hide" style="display:grid;gap:14px">
+          <label class="auth-field">
+            <span>账号 / 邮箱（超级管理员可留空）</span>
+            <input class="input" type="text" id="username" placeholder="HR 账号 / 邮箱（超管可直接留空）" autocomplete="username">
+          </label>
+          <label class="auth-field">
+            <span>登录密码</span>
+            <input class="input" type="password" id="pw" placeholder="请输入登录密码" autocomplete="current-password" required>
+          </label>
+          <button class="btn btn-primary" type="submit" id="submitBtn">登录后台</button>
+        </form>
+        <div class="auth-error" id="err" role="alert"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="auth-foot">JobAI 开源版 · AI 初面招聘工作台</footer>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const ERR = { denied: "这个飞书账号没有后台权限", state: "登录已过期，请重试", feishu: "飞书登录失败，请重试" };
+  const q = new URLSearchParams(location.search).get("error");
+  if (q) $("err").textContent = ERR[q] || "登录失败";
+
+  function applyLoginOptions(o) {
+    if (!o) return;
+    if (o.feishu) $("feishu").classList.remove("hide");
+    if (o.password) $("pwForm").classList.remove("hide");
+    if (o.feishu && o.password) $("or").classList.remove("hide");
+  }
+  if (window.__HIRE_LOGIN_OPTIONS__) {
+    applyLoginOptions(window.__HIRE_LOGIN_OPTIONS__);
+  } else {
+    fetch("/api/admin/login-options").then(r => r.json()).then(applyLoginOptions).catch(() => {});
+  }
+
+  $("pwForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("submitBtn");
+    btn.disabled = true;
+    btn.textContent = "登录中…";
+    $("err").textContent = "";
+    try {
+      const res = await fetch("/api/admin/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          username: $("username").value.trim() || undefined,
+          password: $("pw").value,
+        }),
+      });
+      if (res.ok) {
+        location.href = "/admin";
+        return;
+      }
+      $("err").textContent = (await res.json().catch(() => ({}))).error?.message || "登录失败";
+    } catch {
+      $("err").textContent = "网络连接异常，请稍后重试";
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "登录后台";
+    }
+  });
+</script>
+</body>
+</html>

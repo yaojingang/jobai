@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>招聘管理后台 · JobAI</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f62fe'/%3E%3Cpath d='M16 7 7 11.5 16 16l9-4.5L16 7zm-9 9.5L16 21l9-4.5m-18 4L16 25l9-4.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/base.css">
+<link rel="stylesheet" href="/assets/admin.css">
+</head>
+<body>
+<div class="workspace-shell" id="shell">
+  <div class="shell-overlay" id="navOverlay"></div>
+
+  <aside class="shell-sidebar" aria-label="后台导航">
+    <div class="shell-brand">
+      <a class="shell-brand-copy" href="/admin" id="brandHome">
+        <span class="shell-brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+          </svg>
+        </span>
+        <span class="shell-brand-text">
+          <strong>JobAI · 招聘中台</strong>
+          <small>JOBAI OSS</small>
+        </span>
+      </a>
+      <button class="shell-close-btn" id="navClose" type="button" aria-label="收起侧栏">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <nav class="shell-nav">
+      <div class="nav-grp">招聘工作台</div>
+      <button class="nav-item on" type="button" data-nav="all" id="navAll">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>人才列表</span>
+        <span class="nav-count" id="navTotal">0</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="priority" id="navPriority">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+        <span>优先约面</span>
+        <span class="nav-count" id="navPriorityCount">0</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="needs_review" id="navReview">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>人工复核</span>
+        <span class="nav-count" id="navReviewCount">0</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="invite" id="navInvite">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        <span>面试推进</span>
+        <span class="nav-count" id="navInviteCount">0</span>
+      </button>
+      <button class="nav-item" type="button" data-view="analytics" id="navAnalytics">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V9"/><path d="M17 16v-8"/></svg>
+        <span>数据分析</span>
+      </button>
+
+      <div class="nav-grp" id="sysNavGrp">系统管理</div>
+      <button class="nav-item" type="button" data-view="settings" id="navSettings">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>系统设置</span>
+        <span class="nav-count" id="navSettingsMode">开放式</span>
+      </button>
+      <button class="nav-item hide" type="button" data-view="tokens" id="navTokens">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+        <span>Token管理</span>
+        <span class="nav-count" id="navTokensCount">0</span>
+      </button>
+      <button class="nav-item hide" type="button" data-view="users" id="navUsers">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>用户管理</span>
+        <span class="nav-count" id="navUsersCount">0</span>
+      </button>
+      <button class="nav-item" type="button" data-view="bots" id="navBots">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/></svg>
+        <span>机器人</span>
+        <span class="nav-count" id="navBotsCount">0</span>
+      </button>
+      <button class="nav-item hide" type="button" data-view="cli" id="navCli">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>CLI管理</span>
+        <span class="nav-count" id="navCliCount">0</span>
+      </button>
+
+      <div class="nav-grp">快捷入口</div>
+      <a class="nav-item" id="shortcutJobPageLink" href="/geo-ops" target="_blank" rel="noopener noreferrer">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
+        <span>岗位页</span>
+        <span class="nav-ext">↗</span>
+      </a>
+      <a class="nav-item" href="/submit" target="_blank" rel="noopener noreferrer">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        <span>提交页</span>
+        <span class="nav-ext">↗</span>
+      </a>
+      <a class="nav-item" id="shortcutBriefLink" href="/i/geo-ops/brief.md" target="_blank" rel="noopener noreferrer">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span>面试协议</span>
+        <span class="nav-ext">↗</span>
+      </a>
+    </nav>
+
+    <div class="shell-account">
+      <div class="shell-account-row">
+        <div class="shell-avatar" id="meAvatar">管</div>
+        <div class="shell-identity">
+          <span id="meName">加载中…</span>
+          <small id="meVia">招聘后台</small>
+        </div>
+        <div class="shell-account-actions">
+          <button class="shell-icon-btn hide" id="changePwdBtn" type="button" title="修改密码" aria-label="修改密码">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
+          </button>
+          <button class="shell-logout" id="logoutBtn" type="button" title="退出登录" aria-label="退出登录">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div class="shell-workspace">
+    <header class="shell-toolbar">
+      <div class="shell-toolbar-inner">
+        <div class="toolbar-left">
+          <button class="menu-btn" id="navOpen" type="button" aria-label="打开导航">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="page-title-wrap">
+            <h1 id="pageTitle">人才列表</h1>
+          </div>
+          <select id="jobSelect" class="job-select" aria-label="选择招聘岗位">
+            <option value="geo-ops">GEO 运营</option>
+          </select>
+        </div>
+
+        <div class="toolbar-right">
+          <span class="updated-at tabular" id="updatedAt"></span>
+          <button class="btn" id="refreshBtn" type="button">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>刷新</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="shell-main" id="main">
+      <!-- ==================== 视图 1：候选人列表页 ==================== -->
+      <div id="listView">
+        <!-- 核心指标统计卡片 -->
+        <section class="ph-metrics is-loading" id="kpiCards" aria-label="核心招聘指标">
+          <article class="ph-metric">
+            <div class="ph-metric-top"><span class="ph-metric-label">累计提交 / 近 7 日</span></div>
+            <div class="ph-metric-value-row"><strong id="kpiSubmitted"><span class="skel skel-kpi"></span></strong><span class="trend-pill flat" id="kpiWeekDelta"><span class="skel skel-pill"></span></span></div>
+            <div class="ph-metric-sub" id="kpiFunnelSub"><span class="skel skel-sub"></span></div>
+          </article>
+          <article class="ph-metric">
+            <div class="ph-metric-top"><span class="ph-metric-label">平均综合得分</span></div>
+            <div class="ph-metric-value-row"><strong class="c-brand" id="kpiAvg"><span class="skel skel-kpi"></span></strong><span class="ph-metric-unit">/ 100</span></div>
+            <div class="ph-metric-sub" id="kpiAvgSub"><span class="skel skel-sub"></span></div>
+          </article>
+          <article class="ph-metric">
+            <div class="ph-metric-top"><span class="ph-metric-label">优先约面</span></div>
+            <div class="ph-metric-value-row"><strong class="c-green" id="kpiPriority"><span class="skel skel-kpi"></span></strong><span class="ph-metric-unit" id="kpiPriorityRate"><span class="skel skel-pill"></span></span></div>
+            <div class="ph-metric-sub" id="kpiInviteSub"><span class="skel skel-sub"></span></div>
+          </article>
+          <article class="ph-metric">
+            <div class="ph-metric-top"><span class="ph-metric-label">待处理 / 需复核</span></div>
+            <div class="ph-metric-value-row"><strong class="c-amber" id="kpiPending"><span class="skel skel-kpi"></span></strong><span class="ph-metric-unit">待评估</span></div>
+            <div class="ph-metric-sub" id="kpiReviewSub"><span class="skel skel-sub"></span></div>
+          </article>
+        </section>
+
+        <!-- 候选人列表面板 -->
+        <section class="ph-panel ph-panel-rel" id="listPanel" aria-label="候选人列表">
+          <div class="panel-loading-bar" id="listLoadingBar" aria-hidden="true"></div>
+          <div class="ph-panel-head">
+            <div class="ph-panel-title">
+              <h2>候选人列表 <span class="ph-count" id="listCount">0</span> <button type="button" class="mode-chip" id="listModeBadge" title="点击前往系统设置切换面试模式">开放式面试</button></h2>
+              <p>展示候选人姓名、学历与经验、回答 Agent、综合与三维评分、简历附件与招聘进度</p>
+            </div>
+            <div class="list-head-actions">
+              <button class="btn btn-sm hide" id="resetFiltersBtn" type="button">重置筛选</button>
+              <button class="btn btn-sm btn-primary" id="openIntakeResumeBtn" type="button">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>上传简历</span>
+              </button>
+              <button class="btn btn-sm" id="jumpAnalyticsBtn" type="button">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V9"/><path d="M17 16v-8"/></svg>
+                <span>数据分析</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="filter-section">
+            <div class="status-tabs" id="statusTabs">
+              <button type="button" class="status-tab on" data-status="all">全部 <em id="cntAll">0</em></button>
+              <button type="button" class="status-tab" data-status="pending_interview">待面试 <em id="cntPendingInterview">0</em></button>
+              <button type="button" class="status-tab" data-status="new">新提交 <em id="cntNew">0</em></button>
+              <button type="button" class="status-tab" data-status="invite">已约面 <em id="cntInvite">0</em></button>
+              <button type="button" class="status-tab" data-status="hold">待定 <em id="cntHold">0</em></button>
+              <button type="button" class="status-tab" data-status="reject">暂不推进 <em id="cntReject">0</em></button>
+              <button type="button" class="status-tab" data-status="hired">已录用 <em id="cntHired">0</em></button>
+            </div>
+
+            <div class="filter-controls">
+              <div class="search-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input class="input" id="searchInput" type="search" placeholder="搜索姓名、面试码、学历、工作年限或简历文件名…">
+              </div>
+
+              <select id="agentFilter" class="filter-select" aria-label="按回答 Agent 筛选">
+                <option value="all">全部回答 Agent</option>
+              </select>
+
+              <select id="trackFilter" class="filter-select" aria-label="按运营方向筛选">
+                <option value="all">全部运营方向</option>
+                <option value="content_growth">内容增长</option>
+                <option value="project">项目管理</option>
+                <option value="data">数据分析</option>
+              </select>
+
+              <select id="recFilter" class="filter-select" aria-label="按推荐结论筛选">
+                <option value="all">全部推荐结论</option>
+                <option value="优先约面">优先约面</option>
+                <option value="待定">待定</option>
+                <option value="暂不推进">暂不推进</option>
+                <option value="needs_review">需人工复核</option>
+              </select>
+
+              <select id="sortSelect" class="filter-select" aria-label="排序方式">
+                <option value="score_desc">按总分从高到低</option>
+                <option value="newest">按最新提交时间</option>
+                <option value="ai_desc">按 AI 能力优先</option>
+                <option value="ops_desc">按运营能力优先</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="cand-table">
+              <thead>
+                <tr>
+                  <th>候选人</th>
+                  <th>学历 / 经验</th>
+                  <th>回答 Agent</th>
+                  <th>综合评分</th>
+                  <th>三维得分</th>
+                  <th>方向</th>
+                  <th>简历附件</th>
+                  <th>进度 / 时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="candRows" class="is-skeleton">
+                <tr class="skel-row"><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-70"></span><span class="skel skel-line-sm w-55"></span></div></div></td><td><span class="skel skel-pill"></span></td><td><span class="skel skel-pill w-80"></span><span class="skel skel-line-sm w-65"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-60"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-75"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
+                <tr class="skel-row"><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-60"></span><span class="skel skel-line-sm w-55"></span></div></div></td><td><span class="skel skel-pill"></span></td><td><span class="skel skel-pill w-75"></span><span class="skel skel-line-sm w-60"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-65"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-70"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
+                <tr class="skel-row"><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-75"></span><span class="skel skel-line-sm w-50"></span></div></div></td><td><span class="skel skel-pill"></span></td><td><span class="skel skel-pill w-80"></span><span class="skel skel-line-sm w-55"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-55"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-75"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
+                <tr class="skel-row"><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-65"></span><span class="skel skel-line-sm w-55"></span></div></div></td><td><span class="skel skel-pill"></span></td><td><span class="skel skel-pill w-70"></span><span class="skel skel-line-sm w-65"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-60"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-70"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
+                <tr class="skel-row"><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-55"></span><span class="skel skel-line-sm w-50"></span></div></div></td><td><span class="skel skel-pill"></span></td><td><span class="skel skel-pill w-80"></span><span class="skel skel-line-sm w-60"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-65"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-75"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="table-foot">
+            <span id="tableFootText">加载中…</span>
+            <span class="faint">点击候选人整行或「详情」进入完整详情页，点击「预览」在当前页居中宽屏弹窗速览</span>
+          </div>
+        </section>
+      </div>
+
+      <!-- ==================== 视图 2：数据分析 ==================== -->
+      <div id="analyticsView" class="hide"></div>
+
+      <!-- ==================== 视图 3：候选人详情页 ==================== -->
+      <div id="detailView" class="hide"></div>
+
+      <!-- ==================== 视图 3：用户管理（超级管理员） ==================== -->
+      <div id="usersView" class="hide"></div>
+
+      <!-- ==================== 视图 4：飞书机器人与日历管理 ==================== -->
+      <div id="botsView" class="hide"></div>
+
+      <!-- ==================== 视图 5：CLI 设备授权与线上发布（超级管理员） ==================== -->
+      <div id="cliView" class="hide"></div>
+
+      <!-- ==================== 视图 6：系统设置 ==================== -->
+      <div id="settingsView" class="hide"></div>
+
+      <!-- ==================== 视图 7：AI Token 管理（超级管理员） ==================== -->
+      <div id="tokensView" class="hide"></div>
+    </main>
+    <script>
+      /* 首帧前同步路由、目标视图骨架屏与侧栏缓存计数，彻底消除全站切换/刷新闪跳 */
+      (function () {
+        try {
+          var p = location.pathname, h = location.hash;
+          var role = document.body.getAttribute("data-role") || "";
+          var view = "list", title = "人才列表";
+          if (/^\/admin\/analytics\/?$/.test(p) || h === "#analytics") { view = "analytics"; title = "数据分析"; }
+          else if (/^\/admin\/settings\/?$/.test(p) || h === "#settings") { view = "settings"; title = "系统设置"; }
+          else if (/^\/admin\/tokens\/?$/.test(p) || h === "#tokens") { view = "tokens"; title = "Token管理"; }
+          else if (/^\/admin\/users\/?$/.test(p) || h === "#users") { view = "users"; title = "用户管理"; }
+          else if (/^\/admin\/bots\/?$/.test(p) || h === "#bots") { view = "bots"; title = "飞书机器人与日历管理"; }
+          else if (/^\/admin\/cli\/?$/.test(p) || h.indexOf("#cli") === 0) { view = "cli"; title = "CLI 设备授权与线上发布"; }
+          else if (/^\/admin\/candidates\/\d+\/?$/.test(p) || /c=\d+/.test(h)) { view = "detail"; title = "候选人详情"; }
+
+          if (role && role !== "super_admin" && (view === "tokens" || view === "users" || view === "cli")) {
+            view = "list";
+            title = "人才列表";
+          }
+
+          if (view !== "list") {
+            var views = ["list", "analytics", "detail", "users", "bots", "cli", "settings", "tokens"];
+            for (var i = 0; i < views.length; i++) {
+              var el = document.getElementById(views[i] + "View");
+              if (el) el.classList.toggle("hide", views[i] !== view);
+            }
+            var pt = document.getElementById("pageTitle");
+            if (pt) pt.textContent = title;
+            var js = document.getElementById("jobSelect");
+            if (js && (view === "users" || view === "bots" || view === "cli" || view === "settings" || view === "tokens")) {
+              js.classList.add("hide");
+            }
+            var navAll = document.getElementById("navAll");
+            if (navAll) navAll.classList.remove("on");
+            var activeBtn = document.querySelector('.shell-nav .nav-item[data-view="' + view + '"]');
+            if (activeBtn) activeBtn.classList.add("on");
+
+            var targetEl = document.getElementById(view + "View");
+            if (targetEl && !targetEl.innerHTML.trim()) {
+              var skelHtml =
+                view === "analytics"
+                  ? '<div class="view-skel-wrap"><div class="view-skel-grid-3"><div class="view-skel-card"><span class="skel skel-line-sm w-50"></span><span class="skel skel-kpi" style="margin-top:10px"></span><span class="skel skel-sub" style="margin-top:10px"></span></div><div class="view-skel-card"><span class="skel skel-line-sm w-50"></span><span class="skel skel-kpi" style="margin-top:10px"></span><span class="skel skel-sub" style="margin-top:10px"></span></div><div class="view-skel-card"><span class="skel skel-line-sm w-50"></span><span class="skel skel-kpi" style="margin-top:10px"></span><span class="skel skel-sub" style="margin-top:10px"></span></div></div><div class="view-skel-grid-2"><div class="view-skel-panel" style="height:260px"></div><div class="view-skel-panel" style="height:260px"></div></div></div>'
+                  : '<div class="view-skel-wrap"><div class="view-skel-panel"><span class="skel skel-line w-50" style="height:18px;max-width:220px"></span><span class="skel skel-line-sm w-70" style="margin-top:10px;max-width:420px"></span><div class="view-skel-grid-2" style="margin-top:18px"><div class="view-skel-card" style="height:140px"></div><div class="view-skel-card" style="height:140px"></div></div></div></div>';
+              targetEl.innerHTML = skelHtml;
+            }
+          }
+
+          var raw = sessionStorage.getItem("jobai_nav_counts_v1");
+          if (raw) {
+            var cached = JSON.parse(raw);
+            var ids = ["navTotal", "navPriorityCount", "navReviewCount", "navInviteCount", "navTokensCount", "navUsersCount", "navBotsCount", "navCliCount"];
+            for (var j = 0; j < ids.length; j++) {
+              var id = ids[j], node = document.getElementById(id);
+              if (node && cached && cached[id] != null && cached[id] !== "") node.textContent = String(cached[id]);
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </div>
+</div>
+
+<!-- 新增 / 编辑用户弹窗 -->
+<div class="modal-backdrop modal-backdrop-form hide" id="userModal" role="dialog" aria-modal="true" aria-labelledby="userModalTitle">
+  <div class="modal-card form-modal-card">
+    <div class="modal-head">
+      <h3 id="userModalTitle">新增 HR 账号</h3>
+      <button class="btn btn-sm" id="userModalClose" type="button">关闭</button>
+    </div>
+    <form class="modal-form-body" id="userForm">
+      <input type="hidden" id="ufId">
+      <div class="form-grid-2">
+        <label class="form-field">
+          <span>姓名 *</span>
+          <input class="input" id="ufName" type="text" placeholder="例如：张敏" required maxlength="40">
+        </label>
+        <label class="form-field">
+          <span>登录账号 *</span>
+          <input class="input" id="ufUsername" type="text" placeholder="例如：hr_zhangmin" required maxlength="64">
+        </label>
+        <label class="form-field">
+          <span>角色权限 *</span>
+          <select id="ufRole">
+            <option value="hr">HR 岗位（可查看与操作候选人、安排面试）</option>
+            <option value="super_admin">超级管理员（含用户管理与机器人配置）</option>
+          </select>
+        </label>
+        <label class="form-field">
+          <span>岗位名称 *</span>
+          <input class="input" id="ufTitle" type="text" placeholder="例如：HR 招聘专员 / HRBP" value="HR 招聘专员" required maxlength="40">
+        </label>
+        <label class="form-field" id="ufPasswordField">
+          <span id="ufPasswordLabel">初始密码（至少 6 位）*</span>
+          <input class="input" id="ufPassword" type="password" placeholder="至少 6 位字符" autocomplete="new-password">
+        </label>
+        <div class="form-field hide" id="ufSelfPwdField">
+          <span>登录密码</span>
+          <button class="btn" id="ufGoChangePwd" type="button">前往修改我的密码（需验证当前密码）</button>
+        </div>
+        <label class="form-field">
+          <span>工作邮箱（可选，支持飞书匹配）</span>
+          <input class="input" id="ufEmail" type="email" placeholder="hr@company.com" maxlength="120">
+        </label>
+      </div>
+      <label class="form-field">
+        <span>飞书 Open ID（可选，绑定后可直接飞书扫码登录）</span>
+        <input class="input" id="ufFeishuOpenId" type="text" placeholder="ou_xxxxxxxxxxxxxxxx" maxlength="120">
+      </label>
+      <div class="form-err" id="userFormErr" role="alert"></div>
+      <div class="modal-form-foot">
+        <button class="btn" id="userModalCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="userFormSubmit" type="submit">保存账号</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 修改当前登录账号密码弹窗 -->
+<div class="modal-backdrop modal-backdrop-form hide" id="passwordModal" role="dialog" aria-modal="true" aria-labelledby="passwordModalTitle">
+  <div class="modal-card form-modal-card form-modal-card-sm">
+    <div class="modal-head">
+      <h3 id="passwordModalTitle">修改我的密码</h3>
+      <button class="btn btn-sm" id="passwordModalClose" type="button">关闭</button>
+    </div>
+    <form class="modal-form-body" id="passwordForm">
+      <div class="pwd-account-tip" id="pwdAccountTip">正在修改当前登录账号密码</div>
+      <label class="form-field">
+        <span>当前密码 *</span>
+        <input class="input" id="pfCurrent" type="password" placeholder="请输入当前登录密码" autocomplete="current-password" required>
+      </label>
+      <label class="form-field">
+        <span>新密码（至少 6 位）*</span>
+        <input class="input" id="pfNew" type="password" placeholder="请输入新密码（至少 6 位字符）" autocomplete="new-password" required minlength="6" maxlength="128">
+      </label>
+      <label class="form-field">
+        <span>确认新密码 *</span>
+        <input class="input" id="pfConfirm" type="password" placeholder="请再次输入新密码" autocomplete="new-password" required minlength="6" maxlength="128">
+      </label>
+      <div class="form-err" id="passwordFormErr" role="alert"></div>
+      <div class="modal-form-foot">
+        <button class="btn" id="passwordModalCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="passwordFormSubmit" type="submit">确认修改</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 绑定 / 编辑飞书机器人弹窗 -->
+<div class="modal-backdrop modal-backdrop-form hide" id="botModal" role="dialog" aria-modal="true" aria-labelledby="botModalTitle">
+  <div class="modal-card form-modal-card">
+    <div class="modal-head">
+      <h3 id="botModalTitle">绑定飞书机器人</h3>
+      <button class="btn btn-sm" id="botModalClose" type="button">关闭</button>
+    </div>
+    <form class="modal-form-body" id="botForm">
+      <input type="hidden" id="bfId">
+      <div class="form-grid-2">
+        <label class="form-field">
+          <span>机器人名称 *</span>
+          <input class="input" id="bfName" type="text" placeholder="例如：招聘通知群机器人" required maxlength="60">
+        </label>
+        <label class="form-field">
+          <span>每日日报推送时间（北京时间）</span>
+          <select id="bfDailyTime">
+            <option value="09:00">09:00（早报）</option>
+            <option value="10:00">10:00</option>
+            <option value="12:00">12:00（午报）</option>
+            <option value="17:30">17:30</option>
+            <option value="18:00" selected>18:00（晚报推荐）</option>
+            <option value="19:00">19:00</option>
+            <option value="20:00">20:00</option>
+            <option value="21:00">21:00</option>
+          </select>
+        </label>
+      </div>
+      <label class="form-field">
+        <span>飞书群自定义机器人 Webhook 地址 *</span>
+        <input class="input" id="bfWebhookUrl" type="url" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." required>
+      </label>
+      <label class="form-field">
+        <span>Webhook 签名校验密钥（可选，加密保存）</span>
+        <input class="input" id="bfWebhookSecret" type="password" placeholder="开启签名校验时填写；编辑时留空表示保持不变" autocomplete="off">
+      </label>
+
+      <div class="switch-group">
+        <label class="switch-row">
+          <span><strong>启用机器人</strong><small>关闭后暂停该机器人的全部自动推送</small></span>
+          <input type="checkbox" class="toggle-switch" id="bfEnabled" checked>
+        </label>
+        <label class="switch-row">
+          <span><strong>新候选人评分完成即时推送</strong><small>候选人完成 AI 初面评分后立即推送交互卡片至飞书群</small></span>
+          <input type="checkbox" class="toggle-switch" id="bfNotifyScore" checked>
+        </label>
+        <label class="switch-row">
+          <span><strong>自动定时推送招聘日报</strong><small>每日按设定时间汇总当日投递、高分 Top 3 与近期日程并自动推送</small></span>
+          <input type="checkbox" class="toggle-switch" id="bfDailyEnabled" checked>
+        </label>
+        <label class="switch-row">
+          <span><strong>开启飞书日历同步</strong><small>安排候选人面试时自动调用飞书日历 API 创建日程并邀请面试官</small></span>
+          <input type="checkbox" class="toggle-switch" id="bfCalEnabled">
+        </label>
+      </div>
+
+      <div class="cal-config-box" id="bfCalConfig">
+        <div class="form-section-title">飞书开放平台应用凭证（用于同步飞书日历）</div>
+        <div class="form-grid-2">
+          <label class="form-field">
+            <span>飞书 App ID</span>
+            <input class="input" id="bfAppId" type="text" placeholder="cli_xxxxxxxxxxxxxxxx" maxlength="128">
+          </label>
+          <label class="form-field">
+            <span>飞书 App Secret（加密保存）</span>
+            <input class="input" id="bfAppSecret" type="password" placeholder="编辑时留空表示保持不变" autocomplete="off">
+          </label>
+        </div>
+        <label class="form-field" style="margin-top:10px">
+          <span>目标日历 ID（默认 primary 主日历，或填写共享日历 ID）</span>
+          <input class="input" id="bfCalendarId" type="text" placeholder="primary 或 feishu.cn_xxxx@group.calendar.feishu.cn" maxlength="128">
+        </label>
+      </div>
+
+      <div class="form-err" id="botFormErr" role="alert"></div>
+      <div class="modal-form-foot">
+        <button class="btn" id="botModalCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="botFormSubmit" type="submit">保存绑定</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 安排面试并同步飞书日历弹窗 -->
+<div class="modal-backdrop modal-backdrop-form hide" id="scheduleModal" role="dialog" aria-modal="true" aria-labelledby="scheduleModalTitle">
+  <div class="modal-card form-modal-card">
+    <div class="modal-head">
+      <h3 id="scheduleModalTitle">安排面试并同步飞书日历</h3>
+      <button class="btn btn-sm" id="scheduleModalClose" type="button">关闭</button>
+    </div>
+    <form class="modal-form-body" id="scheduleForm">
+      <input type="hidden" id="sfSessionId">
+      <label class="form-field">
+        <span>面试主题 *</span>
+        <input class="input" id="sfTitle" type="text" placeholder="例如：GEO 运营复试 - 林晓" required maxlength="120">
+      </label>
+      <div class="form-grid-2">
+        <label class="form-field">
+          <span>面试日期 *</span>
+          <input class="input" id="sfDate" type="date" required>
+        </label>
+        <label class="form-field">
+          <span>同步飞书机器人</span>
+          <select id="sfBotId">
+            <option value="">自动选择已绑定机器人</option>
+          </select>
+        </label>
+        <label class="form-field">
+          <span>开始时间 *</span>
+          <input class="input" id="sfStartTime" type="time" value="14:00" required>
+        </label>
+        <label class="form-field">
+          <span>结束时间 *</span>
+          <input class="input" id="sfEndTime" type="time" value="15:00" required>
+        </label>
+        <label class="form-field">
+          <span>面试官姓名</span>
+          <input class="input" id="sfInterviewer" type="text" placeholder="例如：招聘负责人" maxlength="60">
+        </label>
+        <label class="form-field">
+          <span>面试官飞书 Open ID（可选）</span>
+          <input class="input" id="sfInterviewerOpenId" type="text" placeholder="ou_xxxx（自动发日程邀请）" maxlength="120">
+        </label>
+      </div>
+      <label class="form-field">
+        <span>面试地点 / 方式</span>
+        <input class="input" id="sfLocation" type="text" value="飞书视频会议" maxlength="120">
+      </label>
+      <label class="form-field">
+        <span>日程备注（写入飞书日历说明）</span>
+        <textarea class="note-box" id="sfNotes" style="min-height:72px" placeholder="例如：重点核实 AI 流水线案例与公众号增长数据"></textarea>
+      </label>
+      <div class="form-err" id="scheduleFormErr" role="alert"></div>
+      <div class="modal-form-foot">
+        <button class="btn" id="scheduleModalCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="scheduleFormSubmit" type="submit">创建日程并同步飞书日历</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 候选人居中宽屏预览弹窗 -->
+<div class="modal-backdrop modal-backdrop-cand hide" id="candPreviewModal" role="dialog" aria-modal="true" aria-labelledby="candPreviewTitle">
+  <div class="modal-card modal-card-wide">
+    <div class="modal-head">
+      <div class="modal-cand-title" id="candPreviewTitle">候选人预览</div>
+      <div class="modal-head-actions">
+        <button class="btn btn-sm" id="candPreviewPrev" type="button">← 上一位</button>
+        <button class="btn btn-sm" id="candPreviewNext" type="button">下一位 →</button>
+        <button class="btn btn-sm btn-primary" id="candPreviewOpenDetail" type="button">进入完整详情页 →</button>
+        <button class="btn btn-sm" id="candPreviewClose" type="button">关闭</button>
+      </div>
+    </div>
+    <div class="modal-cand-body" id="candPreviewBody"></div>
+  </div>
+</div>
+
+<!-- 简历一键上传宽屏弹窗 -->
+<div class="modal-backdrop modal-backdrop-upload hide" id="resumeUploadModal" role="dialog" aria-modal="true" aria-labelledby="ruModalTitle">
+  <div class="modal-card modal-card-upload">
+    <div class="modal-head">
+      <div class="modal-cand-title" id="ruModalTitle">上传候选人简历附件</div>
+      <div class="modal-head-actions">
+        <button class="btn btn-sm" id="ruOpenDetailBtn" type="button">进入候选人详情 →</button>
+        <button class="btn btn-sm" id="ruCloseBtn" type="button">关闭</button>
+      </div>
+    </div>
+    <input type="file" id="ruFileInput" class="hide" multiple accept=".pdf,.doc,.docx,.md,.txt,.png,.jpg,.jpeg,.webp">
+    <div class="ru-modal-body" id="ruModalBody"></div>
+    <div class="ru-modal-foot">
+      <span class="ru-foot-tip">提示：支持拖拽多个文件，或直接 <b>Ctrl/Cmd + V</b> 粘贴简历截图快速上传</span>
+      <button class="btn btn-primary" id="ruDoneBtn" type="button">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- 新增 / 编辑 AI 模型 Token 弹窗 -->
+<div class="modal-backdrop modal-backdrop-form hide" id="aiTokenModal" role="dialog" aria-modal="true" aria-labelledby="aiTokenModalTitle">
+  <div class="modal-card form-modal-card">
+    <div class="modal-head">
+      <h3 id="aiTokenModalTitle">添加模型 Token</h3>
+      <button class="btn btn-sm" id="aiTokenModalClose" type="button">关闭</button>
+    </div>
+    <form class="modal-form-body" id="aiTokenForm">
+      <input type="hidden" id="tfId">
+
+      <div class="preset-bar">
+        <span class="preset-label">快捷模板：</span>
+        <div class="preset-chips" id="tfPresets">
+          <button type="button" class="preset-chip" data-preset="deepseek">DeepSeek 官方</button>
+          <button type="button" class="preset-chip" data-preset="openai">OpenAI 官方</button>
+          <button type="button" class="preset-chip" data-preset="anthropic">Anthropic Claude</button>
+          <button type="button" class="preset-chip" data-preset="kimi">Kimi / Moonshot</button>
+          <button type="button" class="preset-chip" data-preset="qwen">通义千问</button>
+          <button type="button" class="preset-chip" data-preset="custom">自定义兼容网关</button>
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <label class="form-field">
+          <span>线路名称 *</span>
+          <input class="input" id="tfName" type="text" placeholder="例如：DeepSeek 主线路 / GPT-4o 备用" required maxlength="60">
+        </label>
+        <label class="form-field">
+          <span>接入协议 *</span>
+          <select id="tfProvider">
+            <option value="deepseek">DeepSeek（支持思考模式）</option>
+            <option value="openai_compat">OpenAI 兼容协议（GPT / Kimi / 千问 / 豆包 / 网关）</option>
+            <option value="anthropic">Anthropic Claude（支持视觉与 PDF 直读）</option>
+          </select>
+        </label>
+        <label class="form-field">
+          <span>模型 ID *</span>
+          <input class="input" id="tfModel" type="text" placeholder="例如：deepseek-v4-pro / gpt-4o / claude-sonnet-4-5" required maxlength="120">
+        </label>
+        <label class="form-field">
+          <span>优先级（数值越小越优先）*</span>
+          <input class="input" id="tfPriority" type="number" min="1" max="9999" value="10" required>
+        </label>
+      </div>
+
+      <label class="form-field">
+        <span>API Base URL *</span>
+        <input class="input" id="tfBaseUrl" type="url" placeholder="https://api.deepseek.com" required maxlength="256">
+      </label>
+
+      <label class="form-field">
+        <span id="tfApiKeyLabel">API Key（AES-256-GCM 加密保存）*</span>
+        <input class="input" id="tfApiKey" type="password" placeholder="sk-..." autocomplete="new-password" maxlength="512">
+      </label>
+
+      <div class="form-grid-2">
+        <div class="form-field">
+          <span>适用 AI 场景 *</span>
+          <div class="scene-checks">
+            <label class="scene-check"><input type="checkbox" id="tfSceneScoring" checked><span>AI 初面评分</span></label>
+            <label class="scene-check"><input type="checkbox" id="tfSceneResume" checked><span>简历 AI 识别</span></label>
+            <label class="scene-check"><input type="checkbox" id="tfSceneJob" checked><span>岗位 AI 生成</span></label>
+          </div>
+        </div>
+        <label class="form-field">
+          <span>单次超时时间（秒）</span>
+          <input class="input" id="tfTimeout" type="number" min="10" max="600" value="120" required>
+        </label>
+      </div>
+
+      <div class="switch-group">
+        <label class="switch-row">
+          <span><strong>启用该线路</strong><small>启用后参与统一 AI 路由与故障自动切换链路</small></span>
+          <input type="checkbox" class="toggle-switch" id="tfEnabled" checked>
+        </label>
+        <label class="switch-row" id="tfThinkingRow">
+          <span><strong>开启深度思考模式（DeepSeek）</strong><small>用于 DeepSeek 推理模型；关闭可加快响应速度</small></span>
+          <input type="checkbox" class="toggle-switch" id="tfThinking">
+        </label>
+      </div>
+
+      <label class="form-field" id="tfEffortRow">
+        <span>思考强度（reasoning_effort）</span>
+        <select id="tfEffort">
+          <option value="low">low（快速）</option>
+          <option value="high" selected>high（推荐）</option>
+          <option value="max">max（深度）</option>
+        </select>
+      </label>
+
+      <div class="form-err" id="aiTokenFormErr" role="alert"></div>
+      <div class="modal-form-foot">
+        <button class="btn" id="aiTokenModalCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="aiTokenFormSubmit" type="submit">保存模型配置</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 简历入库 · 上传简历并自动 AI 识别建档弹窗 -->
+<div class="modal-backdrop modal-backdrop-upload hide" id="intakeResumeModal" role="dialog" aria-modal="true" aria-labelledby="intakeModalTitle">
+  <div class="modal-card modal-card-upload">
+    <div class="modal-head">
+      <div class="modal-cand-title" id="intakeModalTitle">上传简历 · AI 自动识别建档</div>
+      <div class="modal-head-actions">
+        <button class="btn btn-sm" id="intakeCloseBtn" type="button">关闭</button>
+      </div>
+    </div>
+    <input type="file" id="intakeFileInput" class="hide" multiple accept=".pdf,.doc,.docx,.md,.txt,.png,.jpg,.jpeg,.webp">
+    <div class="ru-modal-body" id="intakeModalBody"></div>
+    <div class="ru-modal-foot">
+      <span class="ru-foot-tip">AI 自动提取 <b>姓名、手机号、学历、工作年限</b> 并同步更新候选人列表，识别后支持当场微调</span>
+      <button class="btn btn-primary" id="intakeDoneBtn" type="button">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- 新增岗位双模式向导弹窗（模板复用 / AI 一键生成） -->
+<div class="modal-backdrop modal-backdrop-form hide" id="jobCreateModal" role="dialog" aria-modal="true" aria-labelledby="jobCreateModalTitle">
+  <div class="modal-card modal-card-job-create">
+    <div class="modal-head">
+      <div class="modal-cand-title" id="jobCreateModalTitle">新增招聘岗位</div>
+      <button class="btn btn-sm" id="jobCreateModalClose" type="button">关闭</button>
+    </div>
+    <div class="job-create-body" id="jobCreateBody"></div>
+  </div>
+</div>
+
+<!-- 岗位配置工作台（JD / AI 提示词 / 前台页面全编辑） -->
+<div class="modal-backdrop modal-backdrop-cand hide" id="jobStudioModal" role="dialog" aria-modal="true" aria-labelledby="jobStudioTitle">
+  <div class="modal-card modal-card-studio">
+    <div class="modal-head">
+      <div class="modal-cand-title" id="jobStudioTitle">岗位配置工作台</div>
+      <div class="modal-head-actions">
+        <button class="btn btn-sm" id="jobStudioPreviewBtn" type="button">实时预览前台页</button>
+        <a class="btn btn-sm btn-soft" id="jobStudioOpenLink" href="/geo-ops" target="_blank" rel="noopener">新窗口打开 ↗</a>
+        <button class="btn btn-sm" id="jobStudioCloseBtn" type="button">关闭</button>
+      </div>
+    </div>
+    <div class="job-studio-tabs" id="jobStudioTabs"></div>
+    <div class="job-studio-body" id="jobStudioBody"></div>
+    <div class="job-studio-foot" id="jobStudioFoot"></div>
+  </div>
+</div>
+
+<!-- 前台候选人页面宽屏预览弹窗 -->
+<div class="modal-backdrop modal-backdrop-file hide" id="jobPreviewModal" role="dialog" aria-modal="true" aria-labelledby="jobPreviewTitle">
+  <div class="modal-card modal-card-studio">
+    <div class="modal-head">
+      <div class="modal-cand-title" id="jobPreviewTitle">前台候选人页预览</div>
+      <div class="modal-head-actions">
+        <div class="seg-pills" id="jobPreviewViewport">
+          <button type="button" class="on" data-vp="desktop">桌面端</button>
+          <button type="button" data-vp="mobile">移动端</button>
+        </div>
+        <button class="btn btn-sm" id="jobPreviewCopyUrl" type="button">复制链接</button>
+        <a class="btn btn-sm btn-primary" id="jobPreviewExternal" href="/geo-ops" target="_blank" rel="noopener">新窗口打开 ↗</a>
+        <button class="btn btn-sm" id="jobPreviewClose" type="button">关闭</button>
+      </div>
+    </div>
+    <div class="job-preview-stage" id="jobPreviewStage">
+      <iframe id="jobPreviewFrame" class="job-preview-frame" title="候选人前台页面预览"></iframe>
+    </div>
+  </div>
+</div>
+
+<!-- 简历附件预览弹窗 -->
+<div class="modal-backdrop modal-backdrop-file hide" id="previewModal" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="previewTitle">附件预览</h3>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+        <a class="btn btn-sm" id="previewDownload" href="#" download>下载原文件</a>
+        <button class="btn btn-sm" id="previewClose" type="button">关闭</button>
+      </div>
+    </div>
+    <div class="modal-body" id="previewBody"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="/assets/admin.js"></script>
+</body>
+</html>

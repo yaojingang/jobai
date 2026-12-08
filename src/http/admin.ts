@@ -1,0 +1,2983 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
+import { z } from "zod";
+import type { Submission } from "../contracts/submission.js";
+import { WEB_DIR } from "../paths.js";
+import { shortPrompt } from "../services/brief.js";
+import { decrypt, encrypt, generateCode, generateDeviceCode, hashPassword, randomToken, sha256Hex, verifyPassword } from "../services/crypto.js";
+import { generateJobWithAi } from "../services/job-ai.js";
+import { renderTemplateHtmlForJob } from "../services/job-page.js";
+import {
+  adaptBriefFromTemplate,
+  adaptPageConfigFromTemplate,
+  DEFAULT_GEO_OPS_JD,
+  DEFAULT_GEO_OPS_PAGE_CONFIG,
+  DEFAULT_GEO_OPS_REQUIREMENTS,
+  getJobById,
+  isValidJobSlug,
+  listJobsWithStats,
+  mergePageConfigWithDefaults,
+  normalizeCodePrefix,
+  resolveJobBrief,
+  suggestSlugFromTitle,
+  type JobPageConfig,
+} from "../services/jobs.js";
+import { computePhoneHash, isValidCnPhone, normalizeCandidateName, normalizePhone } from "../services/phone.js";
+import { createResumeParser, normalizeEducation, normalizeWorkYears } from "../services/resume-parser.js";
+import {
+  getAiRoutingConfig,
+  getAiSummary,
+  isValidApiBaseUrl,
+  maskApiKey,
+  normalizeApiBaseUrl,
+  sanitizeTokenRow,
+  testAiToken,
+  updateAiRoutingConfig,
+  type AiTokenRow,
+} from "../services/ai-router.js";
+import { getSystemSettings, updateSystemSettings } from "../services/settings.js";
+import { createWebRelease, getActiveWebFile, makeReleaseNo, rollbackWebRelease } from "../services/releases.js";
+import { withTx } from "../db/pool.js";
+import {
+  decryptOptional,
+  logBotPush,
+  pushDailyReportToBot,
+  syncScheduleToFeishu,
+  type BotRecord,
+} from "../services/bot-runner.js";
+import { authorizeUrl, buildTestCard, exchangeCode, getTenantAccessToken, isAllowed, sendWebhook } from "../services/feishu.js";
+import { RateLimiter } from "../services/ratelimit.js";
+import { enqueue } from "../worker/queue.js";
+import {
+  clearSessionCookie,
+  currentUser,
+  passwordVersion,
+  requireAdmin,
+  requireSuperAdmin,
+  resolveActiveUser,
+  setSessionCookie,
+  type AdminRole,
+  type AdminUser,
+} from "./auth.js";
+import { apiError, clientIp, type AppDeps } from "./context.js";
+
+const REVIEW_STATUSES = ["new", "invite", "hold", "reject", "hired"] as const;
+const PatchBody = z
+  .object({
+    status: z.enum(REVIEW_STATUSES).optional(),
+    notes: z.string().max(5000).optional(),
+    name: z.string().trim().min(1, "姓名不能为空").max(40).optional(),
+    phone: z.string().trim().max(40).optional(),
+    education: z.string().trim().max(40).optional(),
+    work_years: z.string().trim().max(24).optional(),
+  })
+  .refine(
+    (v) =>
+      v.status !== undefined ||
+      v.notes !== undefined ||
+      v.name !== undefined ||
+      v.phone !== undefined ||
+      v.education !== undefined ||
+      v.work_years !== undefined,
+    "至少需要提供一个更新字段",
+  );
+
+const UpdateSettingsBody = z.object({
+  interview_mode: z.enum(["open", "resume_first"]),
+});
+
+const AiSceneEnum = z.enum(["scoring", "resume_parse", "job_generate"]);
+const ApiBaseUrlField = z
+  .string()
+  .trim()
+  .min(1, "请填写 API Base URL")
+  .max(256)
+  .refine(isValidApiBaseUrl, "请输入合法的 http:// 或 https:// API 地址");
+
+const CreateAiTokenBody = z.object({
+  name: z.string().trim().min(1, "请填写线路名称").max(60),
+  provider: z.enum(["deepseek", "openai_compat", "anthropic"]).default("deepseek"),
+  base_url: ApiBaseUrlField,
+  api_key: z.string().trim().min(4, "请填写有效的 API Key").max(512),
+  model: z.string().trim().min(1, "请填写模型 ID").max(120),
+  thinking_enabled: z.boolean().default(false),
+  reasoning_effort: z.enum(["low", "high", "max"]).default("high"),
+  scenes: z.array(AiSceneEnum).min(1, "至少选择一个适用场景").default(["scoring", "resume_parse", "job_generate"]),
+  priority: z.coerce.number().int().min(1).max(9999).default(100),
+  enabled: z.boolean().default(true),
+  timeout_seconds: z.coerce.number().int().min(10).max(600).default(120),
+});
+
+const PatchAiTokenBody = z.object({
+  name: z.string().trim().min(1).max(60).optional(),
+  provider: z.enum(["deepseek", "openai_compat", "anthropic"]).optional(),
+  base_url: ApiBaseUrlField.optional(),
+  api_key: z.string().trim().max(512).optional(),
+  model: z.string().trim().min(1).max(120).optional(),
+  thinking_enabled: z.boolean().optional(),
+  reasoning_effort: z.enum(["low", "high", "max"]).optional(),
+  scenes: z.array(AiSceneEnum).min(1, "至少选择一个适用场景").optional(),
+  priority: z.coerce.number().int().min(1).max(9999).optional(),
+  enabled: z.boolean().optional(),
+  timeout_seconds: z.coerce.number().int().min(10).max(600).optional(),
+  reset_cooldown: z.boolean().optional(),
+});
+
+const UpdateAiRoutingBody = z.object({
+  failover_enabled: z.boolean().optional(),
+  cooldown_seconds: z.coerce.number().int().min(0).max(3600).optional(),
+  env_fallback_enabled: z.boolean().optional(),
+});
+
+const ReorderAiTokensBody = z.object({
+  items: z
+    .array(z.object({ id: z.coerce.number().int().positive(), priority: z.coerce.number().int().min(1).max(9999) }))
+    .min(1)
+    .max(100),
+});
+
+function inferEducation(explicit: unknown, rawEducation: unknown, ...texts: unknown[]): string {
+  for (const val of [explicit, rawEducation]) {
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  const combined = texts.filter((t): t is string => typeof t === "string" && t.length > 0).join(" ");
+  if (!combined) return "";
+  if (/(?:博士|Ph\.?D)(?!后|生导师)/i.test(combined)) return "博士";
+  if (/硕士|研究生|(?<![a-zA-Z])E?MBA(?![a-zA-Z])/i.test(combined)) return "硕士";
+  if (/本科|学士|(?<!\d)(?:985|211)(?:高校|院校|大学|本科)/.test(combined)) return "本科";
+  if (/大专|专科学历|专科毕业|专科院校/.test(combined)) return "大专";
+  if (/高中学历|高中毕业|中专(?:学历|毕业)?/.test(combined)) return "高中/中专";
+  return "";
+}
+
+const CreateUserBody = z.object({
+  username: z
+    .string()
+    .trim()
+    .min(2, "账号至少 2 个字符")
+    .max(64)
+    .regex(/^[a-zA-Z0-9._@-]+$/, "账号仅支持字母、数字及 . _ @ -"),
+  name: z.string().trim().min(1, "请填写姓名").max(40),
+  role: z.enum(["super_admin", "hr"]).default("hr"),
+  title: z.string().trim().max(40).default("HR 招聘专员"),
+  email: z.string().trim().max(120).optional().or(z.literal("")),
+  feishu_open_id: z.string().trim().max(120).optional().or(z.literal("")),
+  password: z.string().min(6, "密码至少 6 位").max(128),
+});
+
+const PatchUserBody = z.object({
+  name: z.string().trim().min(1).max(40).optional(),
+  role: z.enum(["super_admin", "hr"]).optional(),
+  title: z.string().trim().min(1).max(40).optional(),
+  email: z.string().trim().max(120).nullable().optional(),
+  feishu_open_id: z.string().trim().max(120).nullable().optional(),
+  status: z.enum(["active", "disabled"]).optional(),
+  password: z.string().min(6, "新密码至少 6 位").max(128).optional(),
+});
+
+const ChangeOwnPasswordBody = z.object({
+  current_password: z.string().min(1, "请输入当前密码").max(128),
+  new_password: z.string().min(6, "新密码至少 6 位").max(128),
+});
+
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function isFeishuWebhookUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    const validHost =
+      host === "open.feishu.cn" ||
+      host === "open.larksuite.com" ||
+      host === "open.larkoffice.com" ||
+      host.endsWith(".feishu.cn") ||
+      host.endsWith(".larksuite.com") ||
+      host.endsWith(".larkoffice.com");
+    return validHost && u.pathname.startsWith("/open-apis/bot/v2/hook/");
+  } catch {
+    return false;
+  }
+}
+
+const FeishuWebhookUrl = z
+  .string()
+  .trim()
+  .url("请填写合法的飞书 Webhook URL")
+  .refine(isFeishuWebhookUrl, "仅支持飞书/Lark 官方 HTTPS 机器人 Webhook 地址（/open-apis/bot/v2/hook/...）");
+
+const CreateBotBody = z.object({
+  name: z.string().trim().min(1, "请填写机器人名称").max(60),
+  webhook_url: FeishuWebhookUrl,
+  webhook_secret: z.string().trim().max(256).optional(),
+  app_id: z.string().trim().max(128).optional(),
+  app_secret: z.string().trim().max(256).optional(),
+  calendar_id: z.string().trim().max(128).optional(),
+  enabled: z.boolean().default(true),
+  notify_on_score: z.boolean().default(true),
+  daily_report_enabled: z.boolean().default(true),
+  daily_report_time: z.string().regex(HHMM_RE, "推送时间格式应为 HH:mm").default("18:00"),
+  calendar_sync_enabled: z.boolean().default(false),
+});
+
+const PatchBotBody = z.object({
+  name: z.string().trim().min(1).max(60).optional(),
+  webhook_url: FeishuWebhookUrl.optional(),
+  webhook_secret: z.string().trim().max(256).nullable().optional(),
+  app_id: z.string().trim().max(128).nullable().optional(),
+  app_secret: z.string().trim().max(256).nullable().optional(),
+  calendar_id: z.string().trim().max(128).nullable().optional(),
+  enabled: z.boolean().optional(),
+  notify_on_score: z.boolean().optional(),
+  daily_report_enabled: z.boolean().optional(),
+  daily_report_time: z.string().regex(HHMM_RE, "推送时间格式应为 HH:mm").optional(),
+  calendar_sync_enabled: z.boolean().optional(),
+});
+
+const CreateScheduleBody = z
+  .object({
+    bot_id: z.number().int().positive().nullable().optional(),
+    title: z.string().trim().min(1, "请填写面试主题").max(120),
+    start_at: z.string().datetime({ offset: true }),
+    end_at: z.string().datetime({ offset: true }),
+    interviewer_name: z.string().trim().max(60).default(""),
+    interviewer_open_id: z.string().trim().max(120).optional().or(z.literal("")),
+    location: z.string().trim().max(120).default("飞书视频会议"),
+    notes: z.string().trim().max(1000).default(""),
+  })
+  .refine((v) => Date.parse(v.end_at) > Date.parse(v.start_at), "结束时间必须晚于开始时间");
+
+const CliPairBody = z.object({
+  name: z.string().trim().min(1, "请填写设备名称").max(80),
+  hostname: z.string().trim().max(120).default(""),
+  platform: z.string().trim().max(80).default(""),
+});
+
+const CliPollBody = z.object({
+  device_code: z.string().trim().min(4).max(32),
+  poll_secret: z.string().trim().min(16).max(128),
+});
+
+const WebReleaseBody = z.object({
+  note: z.string().trim().max(300).default(""),
+  files: z
+    .array(
+      z.object({
+        path: z.string().trim().min(1).max(128),
+        content_b64: z.string().min(0),
+      }),
+    )
+    .min(1, "发布包至少包含 1 个文件")
+    .max(50),
+});
+
+const CodeReleaseBody = z.object({
+  kind: z.enum(["brief", "workspace_build"]).default("workspace_build"),
+  note: z.string().trim().max(500).default(""),
+  version: z.string().trim().max(64).default(""),
+  git_commit: z.string().trim().max(64).default(""),
+  git_branch: z.string().trim().max(120).default(""),
+  checksum: z.string().trim().max(128).default(""),
+  check_summary: z.record(z.string(), z.unknown()).default({}),
+  payload: z.string().max(256 * 1024).optional(),
+});
+
+const STATE_COOKIE = "hire_oauth_state";
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
+
+const ALLOWED_EXT_MIME: Record<string, string> = {
+  ".pdf": "application/pdf",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+};
+
+const INLINE_PREVIEW_MIMES = new Set([
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "text/plain; charset=utf-8",
+  "text/markdown; charset=utf-8",
+  "text/plain",
+  "text/markdown",
+]);
+
+function sanitizeFilename(raw: string): string {
+  const base = path.basename(raw || "resume").replace(/[\u0000-\u001f\u007f/\\]+/g, "_").trim();
+  return (base || "resume").slice(0, 180);
+}
+
+function contentDisposition(filename: string, inline: boolean): string {
+  const ascii = filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  const encoded = encodeURIComponent(filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+function maskWebhookUrl(url: unknown): string {
+  if (typeof url !== "string") return "";
+  try {
+    const u = new URL(url);
+    return `${u.origin}/open-apis/bot/v2/hook/••••••`;
+  } catch {
+    return "已配置 Webhook";
+  }
+}
+
+function sanitizeBotRow(row: Record<string, unknown>, isSuper: boolean) {
+  const { webhook_secret_enc, app_secret_enc, ...rest } = row;
+  const base = {
+    ...rest,
+    has_webhook_secret: Boolean(webhook_secret_enc),
+    has_app_secret: Boolean(app_secret_enc),
+  };
+  if (isSuper) return base;
+  return {
+    ...base,
+    webhook_url: maskWebhookUrl(row.webhook_url),
+    app_id: row.app_id ? "已配置" : null,
+    last_error: null,
+  };
+}
+
+export function adminApi(deps: AppDeps) {
+  const { db, config } = deps;
+  const resumeParser = deps.resumeParser ?? createResumeParser(config, deps.fetchFn, db);
+  const secret = config.SESSION_SECRET;
+  const secure = config.publicBaseUrl.startsWith("https://");
+  const feishuEnabled = Boolean(config.FEISHU_APP_ID && config.FEISHU_APP_SECRET);
+  const loginLimiter = new RateLimiter(20, 15 * 60_000);
+  const pwdChangeLimiter = new RateLimiter(10, 15 * 60_000);
+  const redirectUri = `${config.publicBaseUrl}/api/admin/auth/feishu/callback`;
+
+  const audit = (actor: string, action: string, target: string, detail: object = {}) =>
+    db.query("INSERT INTO audit_logs (actor, action, target, detail) VALUES ($1, $2, $3, $4)", [actor, action, target, detail]);
+
+  /** 将环境变量 ADMIN_PASSWORD 对应的系统内置超管 admin 幂等同步进 admin_users，确保用户管理可见且密码修改后持久化 */
+  async function ensureDefaultAdmin(): Promise<void> {
+    if (!config.ADMIN_PASSWORD) return;
+    const existing = await db.query<{ id: number }>(
+      "SELECT id FROM admin_users WHERE lower(username) = 'admin' LIMIT 1",
+    );
+    if (existing.rows[0]) return;
+    await db.query(
+      `INSERT INTO admin_users (username, name, role, title, password_hash, status, created_by)
+       VALUES ('admin', '管理员', 'super_admin', '超级管理员', $1, 'active', '系统')
+       ON CONFLICT (username) DO NOTHING`,
+      [hashPassword(config.ADMIN_PASSWORD)],
+    );
+  }
+
+  const app = new Hono<{ Variables: { user: AdminUser } }>();
+
+  // ---------- 登录 ----------
+
+  app.get("/login-options", async (c) => {
+    const { rows } = await db.query<{ c: number }>("SELECT count(*)::int AS c FROM admin_users WHERE status = 'active'");
+    return c.json({
+      password: Boolean(config.ADMIN_PASSWORD) || (rows[0]?.c ?? 0) > 0,
+      feishu: feishuEnabled,
+    });
+  });
+
+  app.post("/login", async (c) => {
+    if (!loginLimiter.take(clientIp(c, config.TRUST_PROXY))) return apiError(c, 429, "RATE_LIMITED", "尝试次数过多，请 15 分钟后再试");
+    const body = (await c.req.json().catch(() => ({}))) as { username?: unknown; password?: unknown };
+    const username = typeof body.username === "string" ? body.username.trim() : "";
+    const password = typeof body.password === "string" ? body.password : "";
+    if (!password) return apiError(c, 401, "UNAUTHORIZED", "请输入登录密码");
+
+    await ensureDefaultAdmin();
+
+    // 留空账号时仅匹配系统内置超级管理员 admin；填写账号时优先精确匹配 username，其次匹配 email
+    const { rows } = username
+      ? await db.query<{
+          id: number;
+          username: string;
+          name: string;
+          role: AdminRole;
+          title: string;
+          password_hash: string;
+          status: string;
+        }>(
+          `SELECT id, username, name, role, title, password_hash, status
+           FROM admin_users
+           WHERE lower(username) = lower($1) OR lower(COALESCE(email, '')) = lower($1)
+           ORDER BY (lower(username) = lower($1)) DESC, id ASC
+           LIMIT 1`,
+          [username],
+        )
+      : await db.query<{
+          id: number;
+          username: string;
+          name: string;
+          role: AdminRole;
+          title: string;
+          password_hash: string;
+          status: string;
+        }>(
+          `SELECT id, username, name, role, title, password_hash, status
+           FROM admin_users
+           WHERE lower(username) = 'admin'
+           LIMIT 1`,
+        );
+    const dbUser = rows[0];
+    if (!dbUser) {
+      return apiError(c, 401, "UNAUTHORIZED", "账号或密码不正确");
+    }
+    if (dbUser.status !== "active") {
+      return apiError(c, 403, "FORBIDDEN", "该账号已被停用，请联系超级管理员");
+    }
+    if (!verifyPassword(password, dbUser.password_hash)) {
+      return apiError(c, 401, "UNAUTHORIZED", username ? "账号或密码不正确" : "密码不正确");
+    }
+    await db.query("UPDATE admin_users SET last_login_at = now() WHERE id = $1", [dbUser.id]);
+    const user: AdminUser = {
+      id: Number(dbUser.id),
+      username: dbUser.username,
+      name: dbUser.name,
+      role: dbUser.role,
+      title: dbUser.title,
+      via: "password",
+    };
+    setSessionCookie(c, secret, user, secure, Date.now(), passwordVersion(secret, dbUser.password_hash));
+    await audit(user.name, "login", "admin", { via: "password", username: dbUser.username, role: dbUser.role });
+    return c.json({ user });
+  });
+
+  app.post("/logout", (c) => {
+    clearSessionCookie(c);
+    return c.json({ ok: true });
+  });
+
+  app.get("/auth/feishu", (c) => {
+    if (!feishuEnabled) return apiError(c, 404, "NOT_FOUND", "未启用飞书登录");
+    const state = randomToken();
+    setCookie(c, STATE_COOKIE, state, { httpOnly: true, sameSite: "Lax", secure, path: "/api/admin/auth", maxAge: 600 });
+    return c.redirect(authorizeUrl(config.FEISHU_APP_ID!, redirectUri, state));
+  });
+
+  app.get("/auth/feishu/callback", async (c) => {
+    if (!feishuEnabled) return apiError(c, 404, "NOT_FOUND", "未启用飞书登录");
+    const state = getCookie(c, STATE_COOKIE);
+    deleteCookie(c, STATE_COOKIE, { path: "/api/admin/auth" });
+    const code = c.req.query("code");
+    if (!code || !state || c.req.query("state") !== state) return c.redirect("/admin/login?error=state");
+    try {
+      const fsUser = await exchangeCode(
+        { appId: config.FEISHU_APP_ID!, appSecret: config.FEISHU_APP_SECRET!, code, redirectUri },
+        deps.fetchFn,
+      );
+      // 先查找后台用户表是否绑定了该飞书账号（支持 HR 或超管，含内置 admin）
+      await ensureDefaultAdmin();
+      const emails = [fsUser.email, fsUser.enterprise_email].filter(Boolean).map((e) => e!.toLowerCase());
+      const { rows: dbUsers } = await db.query<{
+        id: number;
+        username: string;
+        name: string;
+        role: AdminRole;
+        title: string;
+        status: string;
+        password_hash: string;
+      }>(
+        `SELECT id, username, name, role, title, status, password_hash
+         FROM admin_users
+         WHERE lower(COALESCE(feishu_open_id, '')) = lower($1)
+            OR (cardinality($2::text[]) > 0 AND lower(COALESCE(email, '')) = ANY($2::text[]))
+         LIMIT 1`,
+        [fsUser.open_id, emails],
+      );
+      const matched = dbUsers[0];
+      if (matched) {
+        if (matched.status !== "active") {
+          await audit(fsUser.name, "login_denied", "admin", { open_id: fsUser.open_id, reason: "disabled" });
+          return c.redirect("/admin/login?error=denied");
+        }
+        await db.query("UPDATE admin_users SET last_login_at = now() WHERE id = $1", [matched.id]);
+        const user: AdminUser = {
+          id: Number(matched.id),
+          username: matched.username,
+          name: matched.name,
+          role: matched.role,
+          title: matched.title,
+          via: "feishu",
+        };
+        setSessionCookie(c, secret, user, secure, Date.now(), passwordVersion(secret, matched.password_hash));
+        await audit(user.name, "login", "admin", { via: "feishu", open_id: fsUser.open_id, role: matched.role });
+        return c.redirect("/admin");
+      }
+
+      if (!isAllowed(fsUser, config.ADMIN_FEISHU_ALLOW)) {
+        await audit(fsUser.name, "login_denied", "admin", { open_id: fsUser.open_id });
+        return c.redirect("/admin/login?error=denied");
+      }
+      const user: AdminUser = { name: fsUser.name, role: "super_admin", title: "超级管理员", via: "feishu" };
+      setSessionCookie(c, secret, user, secure);
+      await audit(user.name, "login", "admin", { via: "feishu", open_id: fsUser.open_id, role: "super_admin" });
+      return c.redirect("/admin");
+    } catch {
+      return c.redirect("/admin/login?error=feishu");
+    }
+  });
+
+  // ---------- CLI 设备配对与轮询（公开限流接口，需管理员在后台审批后方可获得永久令牌） ----------
+
+  const pairLimiter = new RateLimiter(30, 15 * 60_000);
+  const pollLimiter = new RateLimiter(120, 60_000);
+
+  app.post("/cli/pair", async (c) => {
+    if (!pairLimiter.take(clientIp(c, config.TRUST_PROXY))) {
+      return apiError(c, 429, "RATE_LIMITED", "设备配对请求过于频繁，请稍后再试");
+    }
+    const parsed = CliPairBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "设备参数不正确");
+    }
+    const pollSecret = randomToken(24);
+    const pollSecretHash = sha256Hex(pollSecret);
+    const pairExpiresAt = new Date(Date.now() + 10 * 60_000);
+    const ip = clientIp(c, config.TRUST_PROXY);
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const deviceCode = generateDeviceCode();
+      try {
+        await db.query(
+          `INSERT INTO cli_devices (device_code, poll_secret_hash, name, hostname, platform, pair_expires_at, last_ip)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [deviceCode, pollSecretHash, parsed.data.name, parsed.data.hostname, parsed.data.platform, pairExpiresAt, ip],
+        );
+        return c.json(
+          {
+            device_code: deviceCode,
+            poll_secret: pollSecret,
+            expires_at: pairExpiresAt.toISOString(),
+            approve_url: `${config.publicBaseUrl}/admin#cli?code=${deviceCode}`,
+          },
+          201,
+        );
+      } catch (err) {
+        if ((err as { code?: string }).code !== "23505") throw err;
+      }
+    }
+    return apiError(c, 500, "INTERNAL_ERROR", "配对短码生成失败，请重试");
+  });
+
+  app.post("/cli/poll", async (c) => {
+    if (!pollLimiter.take(clientIp(c, config.TRUST_PROXY))) {
+      return apiError(c, 429, "RATE_LIMITED", "轮询过于频繁，请稍后再试");
+    }
+    const parsed = CliPollBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return apiError(c, 422, "VALIDATION_FAILED", "轮询参数不正确");
+    const code = parsed.data.device_code.toUpperCase();
+    const secretHash = sha256Hex(parsed.data.poll_secret);
+
+    const outcome = await withTx(db, async (tx) => {
+      const { rows } = await tx.query<{
+        id: number;
+        device_code: string;
+        name: string;
+        role: AdminRole;
+        status: string;
+        token_prefix: string | null;
+        pending_claim_token_enc: string | null;
+        pair_expires_at: Date;
+        expires_at: Date | null;
+      }>(
+        `SELECT id, device_code, name, role, status, token_prefix, pending_claim_token_enc, pair_expires_at, expires_at
+         FROM cli_devices
+         WHERE device_code = $1 AND poll_secret_hash = $2
+         FOR UPDATE`,
+        [code, secretHash],
+      );
+      const dev = rows[0];
+      if (!dev) return { kind: "not_found" as const };
+
+      if (dev.status === "pending") {
+        return { kind: dev.pair_expires_at.getTime() < Date.now() ? ("expired" as const) : ("pending" as const) };
+      }
+      if (dev.status === "rejected" || dev.status === "revoked") {
+        return { kind: dev.status as "rejected" | "revoked" };
+      }
+      if (dev.status === "active") {
+        if (!dev.pending_claim_token_enc) return { kind: "already_claimed" as const };
+        const token = decrypt(dev.pending_claim_token_enc, config.CONTACT_ENC_KEY);
+        await tx.query("UPDATE cli_devices SET pending_claim_token_enc = NULL, last_used_at = now() WHERE id = $1", [dev.id]);
+        return {
+          kind: "approved" as const,
+          token,
+          device: {
+            id: Number(dev.id),
+            device_code: dev.device_code,
+            name: dev.name,
+            role: dev.role,
+            token_prefix: dev.token_prefix,
+            expires_at: dev.expires_at,
+          },
+        };
+      }
+      return { kind: "other" as const, status: dev.status };
+    });
+
+    if (outcome.kind === "not_found") return apiError(c, 404, "NOT_FOUND", "配对记录不存在或校验不符");
+    if (outcome.kind === "already_claimed") return apiError(c, 409, "CONFLICT", "该设备永久令牌已被领取，请勿重复轮询");
+    if (outcome.kind === "approved") {
+      return c.json({ status: "approved", token: outcome.token, device: outcome.device });
+    }
+    if (outcome.kind === "other") return c.json({ status: outcome.status });
+    return c.json({ status: outcome.kind });
+  });
+
+  // ---------- 以下需要登录（超管与 HR 均可用；实时回查数据库账号状态与角色） ----------
+
+  const authGuard = requireAdmin(secret, db, secure, config.TRUST_PROXY);
+  app.use("/me", authGuard);
+  app.use("/me/*", authGuard);
+  app.use("/stats", authGuard);
+  app.use("/candidates", authGuard);
+  app.use("/candidates/*", authGuard);
+  app.use("/schedules", authGuard);
+  app.use("/schedules/*", authGuard);
+  app.use("/bots", authGuard);
+  app.use("/bots/*", authGuard);
+  app.use("/settings", authGuard);
+  app.use("/jobs", authGuard);
+  app.use("/jobs/*", authGuard);
+  app.use("/ai-tokens", authGuard, requireSuperAdmin());
+  app.use("/ai-tokens/*", authGuard, requireSuperAdmin());
+  app.use("/users", authGuard, requireSuperAdmin());
+  app.use("/users/*", authGuard, requireSuperAdmin());
+  app.use("/cli/devices", authGuard, requireSuperAdmin());
+  app.use("/cli/devices/*", authGuard, requireSuperAdmin());
+  app.use("/web/*", authGuard, requireSuperAdmin());
+  app.use("/code/*", authGuard, requireSuperAdmin());
+  app.use("/audit", authGuard, requireSuperAdmin());
+
+  app.get("/me", async (c) => {
+    let user = c.get("user");
+    if (
+      user.id === undefined &&
+      user.via === "password" &&
+      user.role === "super_admin" &&
+      (!user.username || user.username.toLowerCase() === "admin")
+    ) {
+      await ensureDefaultAdmin();
+      const { rows } = await db.query<{ id: number; username: string; name: string; role: AdminRole; title: string; password_hash: string }>(
+        "SELECT id, username, name, role, title, password_hash FROM admin_users WHERE lower(username) = 'admin' LIMIT 1",
+      );
+      if (rows[0]) {
+        user = {
+          id: Number(rows[0].id),
+          username: rows[0].username,
+          name: rows[0].name,
+          role: rows[0].role,
+          title: rows[0].title,
+          via: user.via,
+        };
+        setSessionCookie(c, secret, user, secure, Date.now(), passwordVersion(secret, rows[0].password_hash));
+      }
+    }
+    const canChangePassword = user.via !== "cli" && user.id !== undefined;
+    return c.json({ user: { ...user, can_change_password: canChangePassword } });
+  });
+
+  app.post("/me/password", async (c) => {
+    const me = c.get("user");
+    if (me.via === "cli") {
+      return apiError(c, 400, "BAD_REQUEST", "CLI 设备令牌不支持修改登录密码");
+    }
+    const rateKey = `${me.id ?? me.username ?? "unknown"}:${clientIp(c, config.TRUST_PROXY)}`;
+    if (!pwdChangeLimiter.take(rateKey)) {
+      return apiError(c, 429, "RATE_LIMITED", "密码修改尝试过于频繁，请 15 分钟后再试");
+    }
+    const parsed = ChangeOwnPasswordBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "密码格式不正确");
+    }
+    const { current_password, new_password } = parsed.data;
+    await ensureDefaultAdmin();
+
+    const dbUserRes =
+      me.id !== undefined
+        ? await db.query<{
+            id: number;
+            username: string;
+            name: string;
+            role: AdminRole;
+            title: string;
+            password_hash: string;
+            status: string;
+          }>("SELECT id, username, name, role, title, password_hash, status FROM admin_users WHERE id = $1 LIMIT 1", [me.id])
+        : me.via === "password" && me.role === "super_admin" && (!me.username || me.username.toLowerCase() === "admin")
+          ? await db.query<{
+              id: number;
+              username: string;
+              name: string;
+              role: AdminRole;
+              title: string;
+              password_hash: string;
+              status: string;
+            }>("SELECT id, username, name, role, title, password_hash, status FROM admin_users WHERE lower(username) = 'admin' LIMIT 1")
+          : { rows: [] };
+
+    const dbUser = dbUserRes.rows[0];
+    if (!dbUser) {
+      return apiError(c, 400, "BAD_REQUEST", "当前账号未配置本地密码，无法在此修改密码");
+    }
+    if (dbUser.status !== "active") {
+      return apiError(c, 403, "FORBIDDEN", "当前账号已被停用");
+    }
+    if (!verifyPassword(current_password, dbUser.password_hash)) {
+      return apiError(c, 400, "BAD_REQUEST", "当前密码不正确");
+    }
+    if (current_password === new_password) {
+      return apiError(c, 422, "VALIDATION_FAILED", "新密码不能与当前密码相同");
+    }
+
+    const nextHash = hashPassword(new_password);
+    await db.query("UPDATE admin_users SET password_hash = $2, updated_at = now() WHERE id = $1", [
+      dbUser.id,
+      nextHash,
+    ]);
+
+    // 始终使用新密码指纹重签当前会话：当前浏览器保持在线，其他旧会话立即失效
+    setSessionCookie(
+      c,
+      secret,
+      {
+        id: Number(dbUser.id),
+        username: dbUser.username,
+        name: dbUser.name,
+        role: dbUser.role,
+        title: dbUser.title,
+        via: me.via,
+      },
+      secure,
+      Date.now(),
+      passwordVersion(secret, nextHash),
+    );
+
+    await audit(me.name, "password_change", `user:${dbUser.id}`, { username: dbUser.username, self: true });
+    return c.json({ ok: true });
+  });
+
+  const tryDecrypt = (v: unknown): string => {
+    if (typeof v !== "string" || !v) return "";
+    try {
+      return decrypt(v, config.CONTACT_ENC_KEY);
+    } catch {
+      return "";
+    }
+  };
+
+  // ---------- 系统设置（查看全员开放，修改仅超级管理员） ----------
+
+  app.get("/settings", async (c) => {
+    const [settings, aiSummary] = await Promise.all([getSystemSettings(db), getAiSummary(db, config)]);
+    return c.json({
+      ...settings,
+      can_edit: c.get("user").role === "super_admin",
+      ai_summary: aiSummary,
+    });
+  });
+
+  app.patch("/settings", requireSuperAdmin(), async (c) => {
+    const parsed = UpdateSettingsBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "系统设置参数不正确");
+    }
+    const actor = c.get("user").name;
+    const updated = await updateSystemSettings(db, parsed.data, actor);
+    await audit(actor, "settings_update", "system:settings", { interview_mode: updated.interview_mode });
+    return c.json({
+      ...updated,
+      can_edit: true,
+      ai_summary: await getAiSummary(db, config),
+    });
+  });
+
+  // ---------- 岗位管理（查看全员开放，新增/编辑/AI生成/删除仅超级管理员） ----------
+
+  const JobPageConfigSchema = z
+    .object({
+      seo_title: z.string().max(120).optional(),
+      seo_description: z.string().max(400).optional(),
+      skills: z.string().max(240).optional(),
+      hero_title: z.string().max(100).optional(),
+      hero_lead: z.array(z.string().max(400)).max(6).optional(),
+      hero_facts: z.array(z.string().max(80)).max(6).optional(),
+      how_title: z.string().max(100).optional(),
+      how_sub: z.string().max(240).optional(),
+      role_kicker: z.string().max(80).optional(),
+      role_title: z.string().max(100).optional(),
+      role_sub: z.string().max(240).optional(),
+      responsibilities: z.array(z.object({ title: z.string().max(80), desc: z.string().max(400) })).max(10).optional(),
+      qualifications: z.array(z.object({ title: z.string().max(80), desc: z.string().max(400) })).max(10).optional(),
+      bonus_pill: z.string().max(40).optional(),
+      bonus_text: z.string().max(400).optional(),
+      sim: z
+        .object({
+          open_user: z.string().max(400).optional(),
+          open_ai: z.string().max(500).optional(),
+          qa_ai_meta: z.string().max(100).optional(),
+          qa_ai: z.string().max(500).optional(),
+          qa_user: z.string().max(500).optional(),
+          confirm_ai: z.string().max(500).optional(),
+          confirm_user: z.string().max(200).optional(),
+        })
+        .optional(),
+      faqs: z.array(z.object({ q: z.string().max(200), a: z.string().max(800) })).max(10).optional(),
+      footer_copy: z.string().max(120).optional(),
+    })
+    .passthrough();
+
+  const CreateJobBody = z.object({
+    id: z.string().trim().min(2, "请输入页面路径 Slug（至少 2 个字符）").max(48),
+    title: z.string().trim().min(1, "请输入岗位名称").max(60),
+    code_prefix: z.string().trim().max(10).optional(),
+    status: z.enum(["active", "draft", "archived"]).default("active"),
+    department: z.string().trim().max(60).optional().default(""),
+    location: z.string().trim().max(60).optional().default(""),
+    employment_type: z.string().trim().max(24).optional().default("全职"),
+    summary: z.string().trim().max(500).optional().default(""),
+    jd_markdown: z.string().max(12000).optional(),
+    requirements: z.string().max(12000).optional(),
+    bonus_note: z.string().max(1000).optional(),
+    host_name: z.string().trim().max(40).optional(),
+    host_title: z.string().trim().max(120).optional(),
+    brief_markdown: z.string().max(40000).optional(),
+    brief_version: z.string().trim().max(32).optional(),
+    scoring_prompt: z.string().max(8000).optional(),
+    page_mode: z.enum(["template", "custom_html"]).default("template"),
+    page_config: JobPageConfigSchema.optional(),
+    custom_page_html: z.string().max(200000).optional().default(""),
+    template_job_id: z.string().trim().max(48).optional().default("geo-ops"),
+    generated_by_ai: z.boolean().optional().default(false),
+  });
+
+  const UpdateJobBody = z.object({
+    title: z.string().trim().min(1).max(60).optional(),
+    code_prefix: z.string().trim().max(10).optional(),
+    status: z.enum(["active", "draft", "archived"]).optional(),
+    department: z.string().trim().max(60).optional(),
+    location: z.string().trim().max(60).optional(),
+    employment_type: z.string().trim().max(24).optional(),
+    summary: z.string().trim().max(500).optional(),
+    jd_markdown: z.string().max(12000).optional(),
+    requirements: z.string().max(12000).optional(),
+    bonus_note: z.string().max(1000).optional(),
+    host_name: z.string().trim().max(40).optional(),
+    host_title: z.string().trim().max(120).optional(),
+    brief_markdown: z.string().max(40000).optional(),
+    brief_version: z.string().trim().max(32).optional(),
+    scoring_prompt: z.string().max(8000).optional(),
+    page_mode: z.enum(["template", "custom_html"]).optional(),
+    page_config: JobPageConfigSchema.optional(),
+    custom_page_html: z.string().max(200000).optional(),
+  });
+
+  const AiGenerateJobBody = z.object({
+    title: z.string().trim().min(1, "请输入新岗位名称").max(60),
+    slug: z.string().trim().max(48).optional(),
+    code_prefix: z.string().trim().max(10).optional(),
+    department: z.string().trim().max(60).optional(),
+    location: z.string().trim().max(60).optional(),
+    employment_type: z.string().trim().max(24).optional(),
+    host_name: z.string().trim().max(40).optional(),
+    host_title: z.string().trim().max(120).optional(),
+    description: z.string().trim().min(8, "请填写至少 8 字的新岗位说明或 JD 要点").max(8000),
+    template_job_id: z.string().trim().max(48).optional().default("geo-ops"),
+    auto_create: z.boolean().optional().default(false),
+    status: z.enum(["active", "draft"]).optional().default("active"),
+  });
+
+  const loadBaseIndexHtml = async (): Promise<string> => {
+    const live = await getActiveWebFile(db, "index.html").catch(() => null);
+    if (live) return Buffer.from(live.body).toString("utf8");
+    return fs.readFile(path.join(WEB_DIR, "index.html"), "utf8");
+  };
+
+  const ensureUniqueJobSlug = async (candidate: string): Promise<string> => {
+    const base = isValidJobSlug(candidate) ? candidate.toLowerCase() : suggestSlugFromTitle(candidate);
+    let slug = base;
+    for (let i = 2; i <= 30; i++) {
+      const exists = await db.query("SELECT 1 FROM jobs WHERE id = $1", [slug]);
+      if (!exists.rowCount) return slug;
+      slug = `${base.slice(0, 42)}-${i}`;
+    }
+    return `${base.slice(0, 38)}-${Date.now().toString(36).slice(-4)}`;
+  };
+
+  app.get("/jobs", async (c) => {
+    const items = await listJobsWithStats(db);
+    return c.json({
+      items: items.map((j) => ({
+        ...j,
+        public_url: `${config.publicBaseUrl}/${j.id}`,
+        brief_url: `${config.publicBaseUrl}/i/${j.id}/brief.md`,
+      })),
+      can_edit: c.get("user").role === "super_admin",
+      public_base_url: config.publicBaseUrl,
+    });
+  });
+
+  app.get("/jobs/:id", async (c) => {
+    const id = c.req.param("id").trim().toLowerCase();
+    const job = await getJobById(db, id);
+    if (!job) return apiError(c, 404, "NOT_FOUND", "招聘岗位不存在");
+    const effectiveBrief = await resolveJobBrief(db, deps.brief, job, config.publicBaseUrl);
+    const effectivePageConfig = mergePageConfigWithDefaults(job.page_config, job);
+    const sampleCode = `${(job.code_prefix || "GEO").toUpperCase()}-8K2M9A`;
+    return c.json({
+      job: {
+        ...job,
+        public_url: `${config.publicBaseUrl}/${job.id}`,
+        brief_url: `${config.publicBaseUrl}/i/${job.id}/brief.md`,
+      },
+      effective_page_config: effectivePageConfig,
+      effective_brief_markdown: effectiveBrief.document,
+      effective_brief_version: effectiveBrief.version,
+      effective_jd_markdown: job.jd_markdown?.trim() || (job.id === "geo-ops" ? DEFAULT_GEO_OPS_JD : ""),
+      effective_requirements: job.requirements?.trim() || (job.id === "geo-ops" ? DEFAULT_GEO_OPS_REQUIREMENTS : ""),
+      effective_bonus_note: job.bonus_note?.trim() || effectivePageConfig.bonus_text,
+      sample_short_prompt: shortPrompt(
+        config.publicBaseUrl,
+        sampleCode,
+        { name: "林晓", phone: "13800138000" },
+        { id: job.id, title: job.title, hostName: job.host_name },
+      ),
+      can_edit: c.get("user").role === "super_admin",
+    });
+  });
+
+  app.post("/jobs/ai-generate", requireSuperAdmin(), async (c) => {
+    const parsed = AiGenerateJobBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "AI 生成岗位参数不正确");
+    }
+    const d = parsed.data;
+    if (d.slug && !isValidJobSlug(d.slug)) {
+      return apiError(c, 422, "VALIDATION_FAILED", "页面路径 Slug 仅支持小写字母、数字和短横线，且不能使用系统保留路径");
+    }
+
+    const sourceJob = await getJobById(db, d.template_job_id || "geo-ops").catch(() => null);
+    const sourceBrief = await resolveJobBrief(db, deps.brief, sourceJob, config.publicBaseUrl);
+
+    const aiRes = await generateJobWithAi(
+      db,
+      config,
+      {
+        title: d.title,
+        slug: d.slug,
+        code_prefix: d.code_prefix,
+        department: d.department,
+        location: d.location,
+        employment_type: d.employment_type,
+        host_name: d.host_name,
+        host_title: d.host_title,
+        description: d.description,
+        source_job: sourceJob,
+      },
+      sourceBrief.document,
+      deps.fetchFn,
+    );
+
+    if (!d.slug) {
+      const uniqueSlug = await ensureUniqueJobSlug(aiRes.draft.id);
+      if (uniqueSlug !== aiRes.draft.id) {
+        aiRes.draft.brief_markdown = aiRes.draft.brief_markdown.replaceAll(`/${aiRes.draft.id}`, `/${uniqueSlug}`);
+        aiRes.draft.id = uniqueSlug;
+        aiRes.draft.page_config.role_kicker = `THE ROLE · ${uniqueSlug.toUpperCase().replace(/-/g, " ")}`;
+      }
+    }
+
+    let createdJob = null;
+    if (d.auto_create) {
+      const finalSlug = d.slug ? d.slug.trim().toLowerCase() : aiRes.draft.id;
+      const exists = await db.query("SELECT 1 FROM jobs WHERE id = $1", [finalSlug]);
+      if (exists.rowCount) {
+        return apiError(c, 409, "CONFLICT", `页面路径 /${finalSlug} 已被占用，请更换其他路径 Slug`);
+      }
+      const actor = c.get("user").name;
+      const draft = aiRes.draft;
+      const { rows } = await db.query(
+        `INSERT INTO jobs
+           (id, title, code_prefix, status, is_default, department, location, employment_type,
+            summary, jd_markdown, requirements, bonus_note, host_name, host_title,
+            brief_markdown, brief_version, scoring_prompt, page_mode, page_config,
+            custom_page_html, generated_by_ai, updated_by, updated_at)
+         VALUES
+           ($1, $2, $3, $4, false, $5, $6, $7,
+            $8, $9, $10, $11, $12, $13,
+            $14, $15, $16, 'template', $17::jsonb,
+            '', true, $18, now())
+         RETURNING *`,
+        [
+          finalSlug,
+          draft.title,
+          draft.code_prefix,
+          d.status,
+          draft.department,
+          draft.location,
+          draft.employment_type,
+          draft.summary,
+          draft.jd_markdown,
+          draft.requirements,
+          draft.bonus_note,
+          draft.host_name,
+          draft.host_title,
+          draft.brief_markdown,
+          draft.brief_version,
+          draft.scoring_prompt,
+          JSON.stringify(draft.page_config),
+          actor,
+        ],
+      );
+      createdJob = rows[0] ?? null;
+      await audit(actor, "job_create", `job:${finalSlug}`, {
+        title: draft.title,
+        mode: "ai",
+        method: aiRes.method,
+        model: aiRes.model,
+        status: d.status,
+      });
+    }
+
+    return c.json(
+      {
+        ...aiRes,
+        created_job: createdJob
+          ? {
+              ...createdJob,
+              public_url: `${config.publicBaseUrl}/${createdJob.id}`,
+              brief_url: `${config.publicBaseUrl}/i/${createdJob.id}/brief.md`,
+            }
+          : null,
+      },
+      createdJob ? 201 : 200,
+    );
+  });
+
+  app.post("/jobs", requireSuperAdmin(), async (c) => {
+    const parsed = CreateJobBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "岗位参数不正确");
+    }
+    const d = parsed.data;
+    const slug = d.id.trim().toLowerCase();
+    if (!isValidJobSlug(slug)) {
+      return apiError(c, 422, "VALIDATION_FAILED", "页面路径 Slug 仅支持小写字母、数字和短横线（2-48 位），且不能使用系统保留路径");
+    }
+    const exists = await db.query("SELECT 1 FROM jobs WHERE id = $1", [slug]);
+    if (exists.rowCount) {
+      return apiError(c, 409, "CONFLICT", `页面路径 /${slug} 已存在，请更换其他路径 Slug`);
+    }
+
+    const templateJob = await getJobById(db, d.template_job_id || "geo-ops").catch(() => null);
+    const templateBrief = await resolveJobBrief(db, deps.brief, templateJob, config.publicBaseUrl);
+    const codePrefix = normalizeCodePrefix(d.code_prefix, slug);
+    const hostName = d.host_name?.trim() || templateJob?.host_name || "招聘负责人";
+    const hostTitle = d.host_title?.trim() || templateJob?.host_title || "JobAI 招聘团队负责人";
+    const briefVersion = d.brief_version?.trim() || `${new Date().toISOString().slice(0, 10)}.1`;
+
+    const pageConfig: JobPageConfig =
+      d.page_config && Object.keys(d.page_config).length > 0
+        ? (d.page_config as JobPageConfig)
+        : adaptPageConfigFromTemplate(templateJob?.page_config ?? DEFAULT_GEO_OPS_PAGE_CONFIG, {
+            sourceTitle: templateJob?.title || "GEO 运营",
+            sourceHost: templateJob?.host_name || "招聘负责人",
+            targetSlug: slug,
+            targetTitle: d.title,
+            targetHost: hostName,
+            targetSummary: d.summary,
+          });
+
+    const briefMarkdown =
+      d.brief_markdown !== undefined && d.brief_markdown.trim()
+        ? d.brief_markdown
+        : adaptBriefFromTemplate(templateBrief.document, {
+            sourceSlug: templateJob?.id || "geo-ops",
+            sourceTitle: templateJob?.title || "GEO 运营",
+            sourcePrefix: templateJob?.code_prefix || "GEO",
+            sourceHost: templateJob?.host_name || "招聘负责人",
+            targetSlug: slug,
+            targetTitle: d.title,
+            targetPrefix: codePrefix,
+            targetHost: hostName,
+            targetHostTitle: hostTitle,
+            targetSummary: d.summary,
+            version: briefVersion,
+          });
+
+    const jdMarkdown =
+      d.jd_markdown !== undefined
+        ? d.jd_markdown
+        : (pageConfig.responsibilities || DEFAULT_GEO_OPS_PAGE_CONFIG.responsibilities)
+            .map((r, i) => `${i + 1}. **${r.title}**：${r.desc}`)
+            .join("\n");
+
+    const requirements =
+      d.requirements !== undefined
+        ? d.requirements
+        : (pageConfig.qualifications || DEFAULT_GEO_OPS_PAGE_CONFIG.qualifications)
+            .map((q, i) => `${i + 1}. **${q.title}**：${q.desc}`)
+            .join("\n");
+
+    const bonusNote = d.bonus_note !== undefined ? d.bonus_note : pageConfig.bonus_text || templateJob?.bonus_note || "";
+    const scoringPrompt =
+      d.scoring_prompt !== undefined
+        ? d.scoring_prompt
+        : templateJob?.scoring_prompt ||
+          `评估「${d.title}」候选人时，重点考察：1) 与岗位职责直接相关的真实代表项目和量化结果；2) 将 AI 融入日常工作形成可复用流程的能力；3) 主动复盘与交付兜底意识。`;
+
+    const actor = c.get("user").name;
+    const { rows } = await db.query(
+      `INSERT INTO jobs
+         (id, title, code_prefix, status, is_default, department, location, employment_type,
+          summary, jd_markdown, requirements, bonus_note, host_name, host_title,
+          brief_markdown, brief_version, scoring_prompt, page_mode, page_config,
+          custom_page_html, generated_by_ai, updated_by, updated_at)
+       VALUES
+         ($1, $2, $3, $4, false, $5, $6, $7,
+          $8, $9, $10, $11, $12, $13,
+          $14, $15, $16, $17, $18::jsonb,
+          $19, $20, $21, now())
+       RETURNING *`,
+      [
+        slug,
+        d.title,
+        codePrefix,
+        d.status,
+        d.department || templateJob?.department || "",
+        d.location || templateJob?.location || "",
+        d.employment_type || templateJob?.employment_type || "全职",
+        d.summary || "",
+        jdMarkdown,
+        requirements,
+        bonusNote,
+        hostName,
+        hostTitle,
+        briefMarkdown,
+        briefVersion,
+        scoringPrompt,
+        d.page_mode,
+        JSON.stringify(pageConfig),
+        d.custom_page_html || "",
+        d.generated_by_ai,
+        actor,
+      ],
+    );
+    const created = rows[0]!;
+    await audit(actor, "job_create", `job:${slug}`, {
+      title: d.title,
+      template_job_id: d.template_job_id,
+      generated_by_ai: d.generated_by_ai,
+      status: d.status,
+    });
+    return c.json(
+      {
+        job: {
+          ...created,
+          public_url: `${config.publicBaseUrl}/${created.id}`,
+          brief_url: `${config.publicBaseUrl}/i/${created.id}/brief.md`,
+        },
+      },
+      201,
+    );
+  });
+
+  app.patch("/jobs/:id", requireSuperAdmin(), async (c) => {
+    const id = c.req.param("id").trim().toLowerCase();
+    const existing = await getJobById(db, id);
+    if (!existing) return apiError(c, 404, "NOT_FOUND", "招聘岗位不存在");
+
+    const parsed = UpdateJobBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "岗位更新参数不正确");
+    }
+    const d = parsed.data;
+
+    if (existing.is_default && d.status && d.status !== "active") {
+      const otherActive = await db.query("SELECT 1 FROM jobs WHERE id <> $1 AND status = 'active' LIMIT 1", [id]);
+      if (!otherActive.rowCount) {
+        return apiError(c, 400, "BAD_REQUEST", "至少需要保留一个处于「招聘中」状态的岗位");
+      }
+    }
+
+    const nextPrefix = d.code_prefix !== undefined ? normalizeCodePrefix(d.code_prefix, id) : existing.code_prefix;
+    const nextBriefMd = d.brief_markdown !== undefined ? d.brief_markdown : existing.brief_markdown;
+    const detectedVer = nextBriefMd ? /^version:\s*(.+)$/m.exec(nextBriefMd)?.[1]?.trim() : undefined;
+    const nextBriefVersion = d.brief_version !== undefined ? d.brief_version : detectedVer || existing.brief_version;
+    const actor = c.get("user").name;
+
+    const { rows } = await db.query(
+      `UPDATE jobs
+       SET title = $2,
+           code_prefix = $3,
+           status = $4,
+           department = $5,
+           location = $6,
+           employment_type = $7,
+           summary = $8,
+           jd_markdown = $9,
+           requirements = $10,
+           bonus_note = $11,
+           host_name = $12,
+           host_title = $13,
+           brief_markdown = $14,
+           brief_version = $15,
+           scoring_prompt = $16,
+           page_mode = $17,
+           page_config = $18::jsonb,
+           custom_page_html = $19,
+           updated_by = $20,
+           updated_at = now()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        id,
+        d.title ?? existing.title,
+        nextPrefix,
+        d.status ?? existing.status,
+        d.department ?? existing.department,
+        d.location ?? existing.location,
+        d.employment_type ?? existing.employment_type,
+        d.summary ?? existing.summary,
+        d.jd_markdown ?? existing.jd_markdown,
+        d.requirements ?? existing.requirements,
+        d.bonus_note ?? existing.bonus_note,
+        d.host_name ?? existing.host_name,
+        d.host_title ?? existing.host_title,
+        nextBriefMd,
+        nextBriefVersion,
+        d.scoring_prompt ?? existing.scoring_prompt,
+        d.page_mode ?? existing.page_mode,
+        JSON.stringify(d.page_config !== undefined ? d.page_config : existing.page_config),
+        d.custom_page_html ?? existing.custom_page_html,
+        actor,
+      ],
+    );
+
+    const updated = rows[0]!;
+    await audit(actor, "job_update", `job:${id}`, {
+      fields: Object.keys(d),
+      status: updated.status,
+      page_mode: updated.page_mode,
+    });
+    return c.json({
+      job: {
+        ...updated,
+        public_url: `${config.publicBaseUrl}/${updated.id}`,
+        brief_url: `${config.publicBaseUrl}/i/${updated.id}/brief.md`,
+      },
+    });
+  });
+
+  const ExportHtmlBody = z
+    .object({
+      title: z.string().trim().min(1).max(60).optional(),
+      code_prefix: z.string().trim().max(10).optional(),
+      host_name: z.string().trim().max(40).optional(),
+      host_title: z.string().trim().max(120).optional(),
+      summary: z.string().trim().max(500).optional(),
+      bonus_note: z.string().max(1000).optional(),
+      page_config: JobPageConfigSchema.optional(),
+    })
+    .optional();
+
+  app.post("/jobs/:id/export-html", async (c) => {
+    const id = c.req.param("id").trim().toLowerCase();
+    const job = await getJobById(db, id);
+    if (!job) return apiError(c, 404, "NOT_FOUND", "招聘岗位不存在");
+    const rawBody = await c.req.json().catch(() => undefined);
+    const parsed = ExportHtmlBody.safeParse(rawBody);
+    const overrides = parsed.success && parsed.data ? parsed.data : {};
+    const mergedJob = {
+      ...job,
+      title: overrides.title || job.title,
+      code_prefix: overrides.code_prefix ? normalizeCodePrefix(overrides.code_prefix, id) : job.code_prefix,
+      host_name: overrides.host_name ?? job.host_name,
+      host_title: overrides.host_title ?? job.host_title,
+      summary: overrides.summary ?? job.summary,
+      bonus_note: overrides.bonus_note ?? job.bonus_note,
+      page_config: (overrides.page_config ?? job.page_config) as JobPageConfig,
+    };
+    const baseHtml = await loadBaseIndexHtml();
+    const html = renderTemplateHtmlForJob(baseHtml, mergedJob, config.publicBaseUrl);
+    return c.json({ html });
+  });
+
+  app.delete("/jobs/:id", requireSuperAdmin(), async (c) => {
+    const id = c.req.param("id").trim().toLowerCase();
+    const existing = await getJobById(db, id);
+    if (!existing) return apiError(c, 404, "NOT_FOUND", "招聘岗位不存在");
+    if (existing.is_default || id === "geo-ops") {
+      return apiError(c, 400, "BAD_REQUEST", "默认核心岗位不可删除，可在岗位设置中修改内容或切换状态");
+    }
+    const used = await db.query<{ c: number }>("SELECT count(*)::int AS c FROM sessions WHERE job_id = $1", [id]);
+    if ((used.rows[0]?.c ?? 0) > 0) {
+      return apiError(
+        c,
+        409,
+        "CONFLICT",
+        `该岗位已有 ${used.rows[0]!.c} 条候选人记录，为保护招聘数据不可删除，建议将状态切换为「已归档」`,
+      );
+    }
+    await db.query("DELETE FROM jobs WHERE id = $1", [id]);
+    await audit(c.get("user").name, "job_delete", `job:${id}`, { title: existing.title });
+    return c.json({ ok: true });
+  });
+
+  // ---------- AI Token 与多模型智能切换管理（仅超级管理员） ----------
+
+  app.get("/ai-tokens", async (c) => {
+    const [tokensRes, logsRes, routing, statRes] = await Promise.all([
+      db.query<AiTokenRow>("SELECT * FROM ai_tokens ORDER BY priority ASC, id ASC"),
+      db.query(
+        `SELECT id, token_id, token_name, provider, model, scene, status, is_fallback, attempt_index, latency_ms, error, target_ref, created_at
+         FROM ai_call_logs
+         ORDER BY id DESC
+         LIMIT 40`,
+      ),
+      getAiRoutingConfig(db),
+      db.query<{
+        calls_24h: number;
+        ok_24h: number;
+        failovers_24h: number;
+        avg_latency_ms: number | null;
+      }>(
+        `SELECT
+           count(*)::int AS calls_24h,
+           count(*) FILTER (WHERE status = 'ok')::int AS ok_24h,
+           count(*) FILTER (WHERE status = 'ok' AND is_fallback = true)::int AS failovers_24h,
+           round(avg(latency_ms) FILTER (WHERE status = 'ok'))::int AS avg_latency_ms
+         FROM ai_call_logs
+         WHERE created_at >= now() - interval '24 hours' AND scene <> 'test'`,
+      ),
+    ]);
+
+    const items = tokensRes.rows.map((r) => sanitizeTokenRow(r));
+    const envFallback = {
+      scorer: config.SCORER,
+      model:
+        config.SCORER === "deepseek"
+          ? config.DEEPSEEK_MODEL
+          : config.SCORER === "claude"
+            ? config.SCORING_MODEL
+            : "mock",
+      configured:
+        config.SCORER === "deepseek"
+          ? Boolean(config.DEEPSEEK_API_KEY)
+          : config.SCORER === "claude",
+    };
+    return c.json({
+      items,
+      routing,
+      env_fallback: envFallback,
+      logs: logsRes.rows,
+      stats: {
+        total_tokens: items.length,
+        enabled_tokens: items.filter((t) => t.enabled).length,
+        cooling_tokens: items.filter((t) => t.enabled && t.in_cooldown).length,
+        ...(statRes.rows[0] ?? { calls_24h: 0, ok_24h: 0, failovers_24h: 0, avg_latency_ms: null }),
+      },
+    });
+  });
+
+  app.post("/ai-tokens", async (c) => {
+    const parsed = CreateAiTokenBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "Token 参数不正确");
+    }
+    const d = parsed.data;
+    const actor = c.get("user").name;
+    const baseUrl = normalizeApiBaseUrl(d.base_url);
+    const encKey = encrypt(d.api_key, config.CONTACT_ENC_KEY);
+    const mask = maskApiKey(d.api_key);
+    const uniqueScenes = [...new Set(d.scenes)];
+
+    const { rows } = await db.query<AiTokenRow>(
+      `INSERT INTO ai_tokens
+         (name, provider, base_url, api_key_enc, api_key_mask, model, thinking_enabled, reasoning_effort,
+          scenes, priority, enabled, timeout_seconds, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[], $10, $11, $12, $13)
+       RETURNING *`,
+      [
+        d.name,
+        d.provider,
+        baseUrl,
+        encKey,
+        mask,
+        d.model,
+        d.thinking_enabled,
+        d.reasoning_effort,
+        uniqueScenes,
+        d.priority,
+        d.enabled,
+        d.timeout_seconds,
+        actor,
+      ],
+    );
+    const token = sanitizeTokenRow(rows[0]!);
+    await audit(actor, "ai_token_create", `ai_token:${token.id}`, {
+      name: token.name,
+      provider: token.provider,
+      model: token.model,
+      priority: token.priority,
+      scenes: token.scenes,
+    });
+    return c.json({ token }, 201);
+  });
+
+  app.patch("/ai-tokens/routing", async (c) => {
+    const parsed = UpdateAiRoutingBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "智能切换配置不正确");
+    }
+    const actor = c.get("user").name;
+    const routing = await updateAiRoutingConfig(db, parsed.data, actor);
+    await audit(actor, "ai_routing_update", "system:ai_routing", routing);
+    return c.json({ routing });
+  });
+
+  app.post("/ai-tokens/reorder", async (c) => {
+    const parsed = ReorderAiTokensBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", "优先级排序参数不正确");
+    }
+    await withTx(db, async (tx) => {
+      for (const item of parsed.data.items) {
+        await tx.query("UPDATE ai_tokens SET priority = $2, updated_at = now() WHERE id = $1", [item.id, item.priority]);
+      }
+    });
+    await audit(c.get("user").name, "ai_token_reorder", "system:ai_tokens", { count: parsed.data.items.length });
+    return c.json({ ok: true });
+  });
+
+  app.patch("/ai-tokens/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "AI Token 不存在");
+    const parsed = PatchAiTokenBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "更新参数不正确");
+    }
+    const d = parsed.data;
+    const updateKey = typeof d.api_key === "string" && d.api_key.trim().length > 0;
+    if (updateKey && d.api_key!.trim().length < 4) {
+      return apiError(c, 422, "VALIDATION_FAILED", "API Key 至少 4 个字符");
+    }
+    const uniqueScenes = d.scenes ? [...new Set(d.scenes)] : null;
+    const resetCooldown = Boolean(d.reset_cooldown || updateKey);
+
+    const { rows } = await db.query<AiTokenRow>(
+      `UPDATE ai_tokens
+       SET name = COALESCE($2, name),
+           provider = COALESCE($3, provider),
+           base_url = COALESCE($4, base_url),
+           api_key_enc = CASE WHEN $5::boolean THEN $6 ELSE api_key_enc END,
+           api_key_mask = CASE WHEN $5::boolean THEN $7 ELSE api_key_mask END,
+           model = COALESCE($8, model),
+           thinking_enabled = COALESCE($9, thinking_enabled),
+           reasoning_effort = COALESCE($10, reasoning_effort),
+           scenes = COALESCE($11::text[], scenes),
+           priority = COALESCE($12, priority),
+           enabled = COALESCE($13, enabled),
+           timeout_seconds = COALESCE($14, timeout_seconds),
+           cooldown_until = CASE WHEN $15::boolean THEN NULL ELSE cooldown_until END,
+           consecutive_failures = CASE WHEN $15::boolean THEN 0 ELSE consecutive_failures END,
+           updated_at = now()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        id,
+        d.name ?? null,
+        d.provider ?? null,
+        d.base_url ? normalizeApiBaseUrl(d.base_url) : null,
+        updateKey,
+        updateKey ? encrypt(d.api_key!.trim(), config.CONTACT_ENC_KEY) : null,
+        updateKey ? maskApiKey(d.api_key!.trim()) : null,
+        d.model ?? null,
+        d.thinking_enabled ?? null,
+        d.reasoning_effort ?? null,
+        uniqueScenes,
+        d.priority ?? null,
+        d.enabled ?? null,
+        d.timeout_seconds ?? null,
+        resetCooldown,
+      ],
+    );
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "AI Token 不存在");
+    const token = sanitizeTokenRow(rows[0]);
+    await audit(c.get("user").name, "ai_token_update", `ai_token:${id}`, {
+      name: token.name,
+      model: token.model,
+      enabled: token.enabled,
+      priority: token.priority,
+      key_rotated: updateKey,
+      reset_cooldown: resetCooldown,
+    });
+    return c.json({ token });
+  });
+
+  app.delete("/ai-tokens/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "AI Token 不存在");
+    const { rows } = await db.query<{ name: string; model: string }>(
+      "DELETE FROM ai_tokens WHERE id = $1 RETURNING name, model",
+      [id],
+    );
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "AI Token 不存在");
+    await audit(c.get("user").name, "ai_token_delete", `ai_token:${id}`, rows[0]);
+    return c.json({ ok: true });
+  });
+
+  app.post("/ai-tokens/:id/test", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "AI Token 不存在");
+    try {
+      const result = await testAiToken(db, config, id, deps.fetchFn);
+      return c.json(result);
+    } catch (err) {
+      return apiError(c, 404, "NOT_FOUND", err instanceof Error ? err.message : "测试失败");
+    }
+  });
+
+  app.get("/stats", async (c) => {
+    const rawJob = c.req.query("job")?.trim();
+    const jobFilter = rawJob && rawJob !== "all" ? rawJob : null;
+
+    const [summaryRes, statusRes, trendRes, agentRes, trackRes, bucketRes, jobsRes, settings] = await Promise.all([
+      db.query(
+        `SELECT
+           (SELECT count(*) FROM submissions sub JOIN sessions s ON s.id = sub.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND sub.received_at > now() - interval '7 days')::int AS week_submitted,
+           (SELECT count(*) FROM submissions sub JOIN sessions s ON s.id = sub.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND sub.received_at <= now() - interval '7 days' AND sub.received_at > now() - interval '14 days')::int AS prev_week_submitted,
+           (SELECT count(*) FROM submissions sub JOIN sessions s ON s.id = sub.session_id WHERE ($1::text IS NULL OR s.job_id = $1))::int AS total_submitted,
+           (SELECT count(*) FROM sessions s WHERE ($1::text IS NULL OR s.job_id = $1) AND (s.source = 'resume_upload' OR EXISTS (SELECT 1 FROM submissions sub WHERE sub.session_id = s.id)))::int AS total_candidates,
+           (SELECT count(*) FROM sessions s WHERE ($1::text IS NULL OR s.job_id = $1) AND s.source = 'resume_upload' AND NOT EXISTS (SELECT 1 FROM submissions sub WHERE sub.session_id = s.id))::int AS resume_pending_count,
+           (SELECT round(avg(sc.total))::int FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1)) AS avg_total,
+           (SELECT round(avg(sc.ai_points)::numeric, 1)::float FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1)) AS avg_ai,
+           (SELECT round(avg(sc.ops_points)::numeric, 1)::float FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1)) AS avg_ops,
+           (SELECT round(avg(sc.thinking_points)::numeric, 1)::float FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1)) AS avg_thinking,
+           (SELECT count(*) FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND sc.recommendation = '优先约面')::int AS priority,
+           (SELECT count(*) FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND sc.needs_review = true)::int AS needs_review_count,
+           (SELECT count(*) FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1))::int AS scored_count,
+           (SELECT count(*) FROM submissions sub JOIN sessions s ON s.id = sub.session_id LEFT JOIN reviews r ON r.session_id = sub.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND COALESCE(r.status, 'new') = 'new')::int AS pending,
+           (SELECT count(*) FROM sessions s WHERE ($1::text IS NULL OR s.job_id = $1) AND s.status <> 'pending_claim')::int AS issued,
+           (SELECT count(*) FROM sessions s WHERE ($1::text IS NULL OR s.job_id = $1) AND s.started_at IS NOT NULL)::int AS started`,
+        [jobFilter],
+      ),
+      db.query<{ status: string; count: number }>(
+        `SELECT COALESCE(r.status, 'new') AS status, count(*)::int AS count
+         FROM submissions sub
+         JOIN sessions s ON s.id = sub.session_id
+         LEFT JOIN reviews r ON r.session_id = sub.session_id
+         WHERE ($1::text IS NULL OR s.job_id = $1)
+         GROUP BY 1`,
+        [jobFilter],
+      ),
+      db.query<{ date: string; issued: number; submitted: number; priority: number; avg_total: number | null }>(
+        `WITH days AS (
+           SELECT generate_series(
+             (timezone('Asia/Shanghai', now()))::date - interval '13 days',
+             (timezone('Asia/Shanghai', now()))::date,
+             interval '1 day'
+           )::date AS d
+         ),
+         iss AS (
+           SELECT (timezone('Asia/Shanghai', issued_at))::date AS d, count(*)::int AS c
+           FROM sessions
+           WHERE ($1::text IS NULL OR job_id = $1)
+             AND status <> 'pending_claim' AND issued_at >= now() - interval '15 days'
+           GROUP BY 1
+         ),
+         sub_day AS (
+           SELECT (timezone('Asia/Shanghai', sub.received_at))::date AS d,
+                  count(*)::int AS submitted,
+                  count(*) FILTER (WHERE sc.recommendation = '优先约面')::int AS priority,
+                  round(avg(sc.total))::int AS avg_total
+           FROM submissions sub
+           JOIN sessions s ON s.id = sub.session_id
+           LEFT JOIN scores sc ON sc.session_id = sub.session_id
+           WHERE ($1::text IS NULL OR s.job_id = $1)
+             AND sub.received_at >= now() - interval '15 days'
+           GROUP BY 1
+         )
+         SELECT to_char(days.d, 'YYYY-MM-DD') AS date,
+                COALESCE(iss.c, 0)::int AS issued,
+                COALESCE(sub_day.submitted, 0)::int AS submitted,
+                COALESCE(sub_day.priority, 0)::int AS priority,
+                sub_day.avg_total
+         FROM days
+         LEFT JOIN iss ON iss.d = days.d
+         LEFT JOIN sub_day ON sub_day.d = days.d
+         ORDER BY days.d ASC`,
+        [jobFilter],
+      ),
+      db.query<{ agent: string; count: number; avg_total: number | null; priority_count: number }>(
+        `SELECT COALESCE(NULLIF(trim(sub.raw->'client'->>'product'), ''), NULLIF(trim(s.client_product), ''), '未知 Agent') AS agent,
+                count(*)::int AS count,
+                round(avg(sc.total))::int AS avg_total,
+                count(*) FILTER (WHERE sc.recommendation = '优先约面')::int AS priority_count
+         FROM sessions s
+         JOIN submissions sub ON sub.session_id = s.id
+         LEFT JOIN scores sc ON sc.session_id = s.id
+         WHERE ($1::text IS NULL OR s.job_id = $1)
+         GROUP BY 1
+         ORDER BY count DESC, avg_total DESC NULLS LAST`,
+        [jobFilter],
+      ),
+      db.query<{ track: string; count: number; avg_total: number | null }>(
+        `SELECT COALESCE(sc.llm_output->>'ops_track_confirmed', sub.raw->>'ops_track', 'unknown') AS track,
+                count(*)::int AS count,
+                round(avg(sc.total))::int AS avg_total
+         FROM submissions sub
+         JOIN sessions s ON s.id = sub.session_id
+         LEFT JOIN scores sc ON sc.session_id = sub.session_id
+         WHERE ($1::text IS NULL OR s.job_id = $1)
+         GROUP BY 1
+         ORDER BY count DESC`,
+        [jobFilter],
+      ),
+      db.query<{ bucket: string; count: number }>(
+        `SELECT CASE
+                  WHEN sc.total >= 90 THEN '90-100'
+                  WHEN sc.total >= 80 THEN '80-89'
+                  WHEN sc.total >= 70 THEN '70-79'
+                  WHEN sc.total >= 60 THEN '60-69'
+                  ELSE '<60'
+                END AS bucket,
+                count(*)::int AS count
+         FROM scores sc
+         JOIN sessions s ON s.id = sc.session_id
+         WHERE ($1::text IS NULL OR s.job_id = $1)
+         GROUP BY 1`,
+        [jobFilter],
+      ),
+      db.query<{ id: string; title: string; status: string; is_default: boolean; code_prefix: string }>(
+        "SELECT id, title, status, is_default, code_prefix FROM jobs ORDER BY is_default DESC, created_at ASC",
+      ),
+      getSystemSettings(db),
+    ]);
+
+    const status_counts: Record<string, number> = { new: 0, invite: 0, hold: 0, reject: 0, hired: 0 };
+    for (const row of statusRes.rows) status_counts[row.status] = row.count;
+
+    const bucketOrder = ["90-100", "80-89", "70-79", "60-69", "<60"];
+    const bucketMap = new Map(bucketRes.rows.map((r) => [r.bucket, r.count]));
+    const score_buckets = bucketOrder.map((bucket) => ({ bucket, count: bucketMap.get(bucket) ?? 0 }));
+
+    return c.json({
+      ...summaryRes.rows[0],
+      interview_mode: settings.interview_mode,
+      status_counts,
+      daily_trend: trendRes.rows,
+      agent_distribution: agentRes.rows,
+      track_distribution: trackRes.rows,
+      score_buckets,
+      jobs: jobsRes.rows,
+    });
+  });
+
+  app.get("/candidates", async (c) => {
+    const rawJob = c.req.query("job")?.trim();
+    const jobFilter = rawJob && rawJob !== "all" ? rawJob : null;
+    const status = c.req.query("status");
+    const track = c.req.query("track");
+    const agent = c.req.query("agent")?.trim();
+    const recommendation = c.req.query("recommendation")?.trim();
+    const sort = c.req.query("sort")?.trim() || "score_desc";
+    const q = c.req.query("q")?.trim();
+
+    const orderBy =
+      sort === "newest"
+        ? "COALESCE(s.submitted_at, s.issued_at) DESC NULLS LAST, s.id DESC"
+        : sort === "ai_desc"
+          ? "sc.ai_points DESC NULLS LAST, sc.total DESC NULLS LAST, COALESCE(s.submitted_at, s.issued_at) DESC"
+          : sort === "ops_desc"
+            ? "sc.ops_points DESC NULLS LAST, sc.total DESC NULLS LAST, COALESCE(s.submitted_at, s.issued_at) DESC"
+            : "sc.total DESC NULLS FIRST, COALESCE(s.submitted_at, s.issued_at) DESC, s.id DESC";
+
+    const statusFilter = status && status !== "all" ? status : null;
+
+    const { rows } = await db.query(
+      `SELECT s.id, s.code, s.job_id, COALESCE(j.title, s.job_id) AS job_title, s.name, s.contact_enc, s.education, s.work_years, s.source,
+              s.resume_parse_status, s.claimed_at,
+              s.status AS session_status, s.issued_at, s.started_at, s.submitted_at,
+              (sub.session_id IS NOT NULL) AS has_submission,
+              sub.channel,
+              COALESCE(NULLIF(trim(sub.raw->'client'->>'product'), ''), NULLIF(trim(s.client_product), ''), '') AS client,
+              COALESCE(NULLIF(trim(sub.raw->'client'->>'model'), ''), NULLIF(trim(s.client_model), ''), '') AS client_model,
+              COALESCE(sc.llm_output->>'ops_track_confirmed', sub.raw->>'ops_track') AS track,
+              sub.raw->'candidate'->>'education' AS raw_education,
+              sub.raw->'context'->>'summary' AS context_summary,
+              sc.total, sc.ai_points, sc.ops_points, sc.thinking_points, sc.base, sc.bonus, sc.recommendation,
+              sc.flags, sc.needs_review, sc.signals->'bonus_tags' AS bonus_tags,
+              (sc.signals->>'duration_minutes')::int AS duration_minutes,
+              (sc.signals->>'skipped')::int AS skipped_count,
+              sc.llm_output->>'summary' AS summary,
+              COALESCE(r.status, 'new') AS review_status,
+              r.reviewer, r.updated_at AS review_updated_at,
+              CASE WHEN sub.session_id IS NOT NULL
+                   THEN jsonb_array_length(COALESCE(sub.raw->'supplements'->'works', '[]'::jsonb))::int
+                   ELSE 0
+              END AS works_count,
+              (SELECT count(*) FROM candidate_attachments ca WHERE ca.session_id = s.id)::int AS attachment_count,
+              COALESCE(
+                (SELECT jsonb_agg(
+                   jsonb_build_object('id', ca.id, 'filename', ca.filename, 'mime_type', ca.mime_type, 'size_bytes', ca.size_bytes)
+                   ORDER BY ca.created_at DESC, ca.id DESC
+                 )
+                 FROM candidate_attachments ca WHERE ca.session_id = s.id),
+                '[]'::jsonb
+              ) AS attachments
+       FROM sessions s
+       LEFT JOIN jobs j ON j.id = s.job_id
+       LEFT JOIN submissions sub ON sub.session_id = s.id
+       LEFT JOIN scores sc ON sc.session_id = s.id
+       LEFT JOIN reviews r ON r.session_id = s.id
+       WHERE (sub.session_id IS NOT NULL OR s.source = 'resume_upload')
+         AND ($5::text IS NULL OR s.job_id = $5)
+         AND ($1::text IS NULL
+              OR ($1 = 'pending_interview' AND sub.session_id IS NULL)
+              OR ($1 <> 'pending_interview' AND sub.session_id IS NOT NULL AND COALESCE(r.status, 'new') = $1))
+         AND ($2::text IS NULL OR COALESCE(sc.llm_output->>'ops_track_confirmed', sub.raw->>'ops_track') = $2)
+         AND ($3::text IS NULL OR (sub.session_id IS NOT NULL AND COALESCE(NULLIF(trim(sub.raw->'client'->>'product'), ''), NULLIF(trim(s.client_product), ''), '未知 Agent') = $3))
+         AND ($4::text IS NULL OR ($4 = 'needs_review' AND sc.needs_review = true) OR ($4 <> 'needs_review' AND sc.recommendation = $4))
+       ORDER BY ${orderBy}
+       LIMIT 500`,
+      [
+        statusFilter,
+        track && track !== "all" ? track : null,
+        agent && agent !== "all" ? agent : null,
+        recommendation && recommendation !== "all" ? recommendation : null,
+        jobFilter,
+      ],
+    );
+
+    const needle = q ? q.toLowerCase() : "";
+    const items = rows
+      .map((row): Record<string, unknown> => {
+        const { contact_enc, raw_education, context_summary, ...rest } = row as Record<string, unknown>;
+        const phone = tryDecrypt(contact_enc);
+        return {
+          ...rest,
+          phone,
+          contact: phone,
+          work_years: typeof rest.work_years === "string" ? rest.work_years : "",
+          education: inferEducation(rest.education, raw_education, context_summary, rest.summary),
+        };
+      })
+      .filter((item) => {
+        if (!needle) return true;
+        const atts = Array.isArray(item.attachments) ? (item.attachments as { filename?: string }[]) : [];
+        const haystacks = [
+          item.name,
+          item.code,
+          item.phone,
+          item.education,
+          item.work_years,
+          item.client,
+          item.summary,
+          ...atts.map((a) => a.filename),
+        ];
+        return haystacks.some((h) => typeof h === "string" && h.toLowerCase().includes(needle));
+      });
+
+    return c.json({ items });
+  });
+
+  // ---------- HR 上传简历自动 AI 识别建档 ----------
+
+  app.post(
+    "/candidates/upload-resume",
+    bodyLimit({ maxSize: MAX_ATTACHMENT_BYTES + 1024 * 1024, onError: (c) => apiError(c, 413, "BAD_REQUEST", "简历文件大小不能超过 10 MB") }),
+    async (c) => {
+      const body = await c.req.parseBody().catch(() => null);
+      const rawFile = body && typeof body === "object" ? (body as Record<string, unknown>).file : null;
+      const rawJobId = body && typeof body === "object" ? (body as Record<string, unknown>).job_id : null;
+      const jobId = typeof rawJobId === "string" && rawJobId.trim() ? rawJobId.trim() : "geo-ops";
+
+      if (!(rawFile instanceof File)) {
+        return apiError(c, 422, "VALIDATION_FAILED", "请选择要上传的简历文件");
+      }
+      if (rawFile.size <= 0) return apiError(c, 422, "VALIDATION_FAILED", "简历文件不能为空");
+      if (rawFile.size > MAX_ATTACHMENT_BYTES) return apiError(c, 413, "BAD_REQUEST", "简历文件大小不能超过 10 MB");
+
+      const jobCheck = await db.query<{ code_prefix: string }>("SELECT code_prefix FROM jobs WHERE id = $1", [jobId]);
+      if (!jobCheck.rowCount) {
+        return apiError(c, 422, "VALIDATION_FAILED", "所选招聘岗位不存在");
+      }
+      const jobCodePrefix = jobCheck.rows[0]?.code_prefix || "GEO";
+
+      const filename = sanitizeFilename(rawFile.name);
+      const ext = path.extname(filename).toLowerCase();
+      const canonicalMime = ALLOWED_EXT_MIME[ext];
+      if (!canonicalMime) {
+        return apiError(c, 422, "VALIDATION_FAILED", "仅支持 PDF、DOC/DOCX、Markdown、TXT、PNG/JPG/WEBP 格式的简历");
+      }
+
+      const buffer = Buffer.from(await rawFile.arrayBuffer());
+      const user = c.get("user");
+      const parsed = await resumeParser.parse({ filename, mimeType: canonicalMime, buffer });
+
+      const cleanName = normalizeCandidateName(parsed.fields.name || "未命名候选人").slice(0, 40) || "未命名候选人";
+      const cleanPhone = isValidCnPhone(parsed.fields.phone) ? normalizePhone(parsed.fields.phone) : "";
+      const pHash = cleanPhone ? computePhoneHash(config.SESSION_SECRET, cleanPhone) : null;
+      const cleanEdu = normalizeEducation(parsed.fields.education);
+      const cleanYears = normalizeWorkYears(parsed.fields.work_years);
+      const parseMeta = {
+        fields: { name: cleanName, phone: cleanPhone, education: cleanEdu, work_years: cleanYears },
+        method: parsed.method,
+        model: parsed.model,
+        extracted_text_length: parsed.extracted_text_length,
+        warnings: parsed.warnings,
+        parsed_at: new Date().toISOString(),
+      };
+
+      // 若同一岗位下已有同手机号的候选人记录，自动关联归档并补全学历/工作年限，避免重复建档
+      if (pHash) {
+        const existingRes = await db.query<{
+          id: number;
+          code: string;
+          name: string;
+          education: string;
+          work_years: string;
+          status: string;
+        }>(
+          `SELECT id, code, name, education, work_years, status
+           FROM sessions
+           WHERE job_id = $1 AND phone_hash = $2
+           ORDER BY id DESC
+           LIMIT 1`,
+          [jobId, pHash],
+        );
+        const existing = existingRes.rows[0];
+        if (existing) {
+          const nextName = existing.name && existing.name !== "未命名候选人" ? existing.name : cleanName;
+          const nextEdu = cleanEdu || existing.education || "";
+          const nextYears = cleanYears || existing.work_years || "";
+
+          const attRow = await withTx(db, async (tx) => {
+            const { rows: attRows } = await tx.query(
+              `INSERT INTO candidate_attachments (session_id, filename, mime_type, size_bytes, content, uploaded_by)
+               VALUES ($1, $2, $3, $4, $5, $6)
+               RETURNING id, filename, mime_type, size_bytes, uploaded_by, created_at`,
+              [existing.id, filename, canonicalMime, buffer.length, buffer, user.name],
+            );
+            await tx.query(
+              `UPDATE sessions
+               SET name = $2,
+                   education = $3,
+                   work_years = $4,
+                   source = 'resume_upload',
+                   resume_parse_status = $5,
+                   resume_parsed_data = $6::jsonb
+               WHERE id = $1`,
+              [existing.id, nextName, nextEdu, nextYears, parsed.status, JSON.stringify(parseMeta)],
+            );
+            return attRows[0]!;
+          });
+          await audit(user.name, "resume_intake_match", `session:${existing.id}`, {
+            attachment_id: attRow.id,
+            filename,
+            matched_existing: true,
+            parsed_fields: parseMeta.fields,
+          });
+          return c.json(
+            {
+              matched_existing: true,
+              candidate: {
+                id: Number(existing.id),
+                code: existing.code,
+                name: nextName,
+                phone: cleanPhone,
+                education: nextEdu,
+                work_years: nextYears,
+                session_status: existing.status,
+                source: "resume_upload",
+                resume_parse_status: parsed.status,
+              },
+              attachment: attRow,
+              parsed: {
+                fields: { name: nextName, phone: cleanPhone, education: nextEdu, work_years: nextYears },
+                status: parsed.status,
+                method: parsed.method,
+                model: parsed.model,
+                token_name: parsed.token_name,
+                failover_used: Boolean(parsed.failover_used),
+                warnings: parsed.warnings,
+              },
+            },
+            201,
+          );
+        }
+      }
+
+      // 创建新的待领码候选人档案并归档简历附件
+      const expiresAt = new Date(Date.now() + 30 * 24 * 3600_000);
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const code = generateCode(jobCodePrefix);
+        try {
+          const created = await withTx(db, async (tx) => {
+            const { rows: sessRows } = await tx.query<{ id: number; code: string; status: string; issued_at: Date }>(
+              `INSERT INTO sessions
+                 (code, job_id, name, contact_enc, phone_hash, education, work_years, source, status,
+                  resume_parse_status, resume_parsed_data, expires_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, 'resume_upload', 'pending_claim', $8, $9::jsonb, $10)
+               RETURNING id, code, status, issued_at`,
+              [
+                code,
+                jobId,
+                cleanName,
+                encrypt(cleanPhone, config.CONTACT_ENC_KEY),
+                pHash,
+                cleanEdu,
+                cleanYears,
+                parsed.status,
+                JSON.stringify(parseMeta),
+                expiresAt,
+              ],
+            );
+            const sess = sessRows[0]!;
+            const { rows: attRows } = await tx.query(
+              `INSERT INTO candidate_attachments (session_id, filename, mime_type, size_bytes, content, uploaded_by)
+               VALUES ($1, $2, $3, $4, $5, $6)
+               RETURNING id, filename, mime_type, size_bytes, uploaded_by, created_at`,
+              [sess.id, filename, canonicalMime, buffer.length, buffer, user.name],
+            );
+            return { sess, att: attRows[0]! };
+          });
+
+          await audit(user.name, "resume_intake", `session:${created.sess.id}`, {
+            attachment_id: created.att.id,
+            filename,
+            code: created.sess.code,
+            parsed_fields: parseMeta.fields,
+            method: parsed.method,
+          });
+
+          return c.json(
+            {
+              matched_existing: false,
+              candidate: {
+                id: Number(created.sess.id),
+                code: created.sess.code,
+                name: cleanName,
+                phone: cleanPhone,
+                education: cleanEdu,
+                work_years: cleanYears,
+                session_status: created.sess.status,
+                source: "resume_upload",
+                resume_parse_status: parsed.status,
+                issued_at: created.sess.issued_at,
+              },
+              attachment: created.att,
+              parsed: {
+                fields: { name: cleanName, phone: cleanPhone, education: cleanEdu, work_years: cleanYears },
+                status: parsed.status,
+                method: parsed.method,
+                model: parsed.model,
+                token_name: parsed.token_name,
+                failover_used: Boolean(parsed.failover_used),
+                warnings: parsed.warnings,
+              },
+            },
+            201,
+          );
+        } catch (err) {
+          if ((err as { code?: string }).code !== "23505") throw err;
+        }
+      }
+      return apiError(c, 500, "INTERNAL_ERROR", "候选人建档失败，请重试");
+    },
+  );
+
+  app.get("/candidates/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+    const [candRes, attRes, timelineRes, benchRes, dimBenchRes, schedRes] = await Promise.all([
+      db.query(
+        `SELECT s.id, s.code, s.job_id, COALESCE(j.title, s.job_id) AS job_title, s.name, s.education, s.work_years, s.source,
+                s.resume_parse_status, s.resume_parsed_data, s.claimed_at,
+                s.contact_enc, s.status AS session_status, s.client_product, s.client_model,
+                s.issued_at, s.started_at, s.submitted_at,
+                sub.channel, sub.raw, sub.brief_version, sub.received_at,
+                sc.model, sc.llm_output, sc.dimensions, sc.ai_points, sc.ops_points, sc.thinking_points,
+                sc.base, sc.bonus, sc.total, sc.recommendation, sc.flags, sc.needs_review, sc.signals, sc.scored_at,
+                COALESCE(r.status, 'new') AS review_status, r.notes, r.reviewer, r.updated_at AS review_updated_at,
+                (SELECT last_error FROM tasks t WHERE t.kind = 'score' AND (t.payload->>'session_id')::bigint = s.id
+                   ORDER BY t.id DESC LIMIT 1) AS last_error
+         FROM sessions s
+         LEFT JOIN jobs j ON j.id = s.job_id
+         LEFT JOIN submissions sub ON sub.session_id = s.id
+         LEFT JOIN scores sc ON sc.session_id = s.id
+         LEFT JOIN reviews r ON r.session_id = s.id
+         WHERE s.id = $1 AND (sub.session_id IS NOT NULL OR s.source = 'resume_upload')`,
+        [id],
+      ),
+      db.query(
+        `SELECT id, filename, mime_type, size_bytes, uploaded_by, created_at
+         FROM candidate_attachments
+         WHERE session_id = $1
+         ORDER BY created_at DESC, id DESC`,
+        [id],
+      ),
+      db.query(
+        `SELECT id, actor, action, detail, at
+         FROM audit_logs
+         WHERE target = $1
+         ORDER BY at DESC, id DESC
+         LIMIT 50`,
+        [`session:${id}`],
+      ),
+      db.query(
+        `SELECT count(*)::int AS count,
+                round(avg(total)::numeric, 1)::float AS avg_total,
+                round(avg(ai_points)::numeric, 1)::float AS avg_ai,
+                round(avg(ops_points)::numeric, 1)::float AS avg_ops,
+                round(avg(thinking_points)::numeric, 1)::float AS avg_thinking
+         FROM scores`,
+      ),
+      db.query<{ key: string; avg_score: number }>(
+        `SELECT d->>'key' AS key, round(avg((d->>'score')::numeric), 2)::float AS avg_score
+         FROM scores, jsonb_array_elements(dimensions) AS d
+         GROUP BY 1`,
+      ),
+      db.query(
+        `SELECT isch.*, b.name AS bot_name
+         FROM interview_schedules isch
+         LEFT JOIN feishu_bots b ON b.id = isch.bot_id
+         WHERE isch.session_id = $1
+         ORDER BY isch.start_at DESC`,
+        [id],
+      ),
+    ]);
+
+    const row = candRes.rows[0];
+    if (!row) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+
+    const raw = row.raw as Submission | null;
+    const submission = raw
+      ? { ...raw, candidate: { ...raw.candidate, contact: tryDecrypt(raw.candidate.contact) || "（无法解密）" } }
+      : null;
+    const { contact_enc, raw: _raw, ...rest } = row;
+    const dim_avgs: Record<string, number> = {};
+    for (const d of dimBenchRes.rows) dim_avgs[d.key] = d.avg_score;
+
+    const resolvedEducation = inferEducation(
+      rest.education,
+      raw?.candidate?.education,
+      raw?.context?.summary,
+      (rest.llm_output as { summary?: string } | null)?.summary,
+    );
+    const decryptedContact = tryDecrypt(contact_enc);
+
+    return c.json({
+      ...rest,
+      education: resolvedEducation,
+      work_years: typeof rest.work_years === "string" ? rest.work_years : "",
+      phone: decryptedContact,
+      contact: decryptedContact,
+      has_submission: Boolean(raw),
+      submission,
+      attachments: attRes.rows,
+      timeline: timelineRes.rows,
+      schedules: schedRes.rows,
+      benchmark: {
+        ...(benchRes.rows[0] ?? { count: 0, avg_total: null, avg_ai: null, avg_ops: null, avg_thinking: null }),
+        dim_avgs,
+      },
+    });
+  });
+
+  app.patch("/candidates/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+    const parsed = PatchBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "参数不正确");
+    }
+    const user = c.get("user");
+    const exists = await db.query<{ id: number }>("SELECT id FROM sessions WHERE id = $1", [id]);
+    if (!exists.rowCount) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+
+    const profileDetail: Record<string, unknown> = {};
+    const updates: string[] = [];
+    const values: unknown[] = [id];
+
+    if (parsed.data.name !== undefined) {
+      const cleanName = normalizeCandidateName(parsed.data.name);
+      values.push(cleanName);
+      updates.push(`name = $${values.length}`);
+      profileDetail.name = cleanName;
+    }
+    if (parsed.data.phone !== undefined) {
+      const rawPhone = parsed.data.phone.trim();
+      if (rawPhone && !isValidCnPhone(rawPhone)) {
+        return apiError(c, 422, "VALIDATION_FAILED", "请输入有效的 11 位中国大陆手机号");
+      }
+      const normPhone = rawPhone ? normalizePhone(rawPhone) : "";
+      const pHash = normPhone ? computePhoneHash(config.SESSION_SECRET, normPhone) : null;
+      values.push(encrypt(normPhone, config.CONTACT_ENC_KEY));
+      updates.push(`contact_enc = $${values.length}`);
+      values.push(pHash);
+      updates.push(`phone_hash = $${values.length}`);
+      profileDetail.phone_updated = true;
+    }
+    if (parsed.data.education !== undefined) {
+      values.push(parsed.data.education);
+      updates.push(`education = $${values.length}`);
+      profileDetail.education = parsed.data.education;
+    }
+    if (parsed.data.work_years !== undefined) {
+      const cleanYears = parsed.data.work_years ? normalizeWorkYears(parsed.data.work_years) : "";
+      values.push(cleanYears);
+      updates.push(`work_years = $${values.length}`);
+      profileDetail.work_years = cleanYears;
+    }
+
+    if (updates.length > 0) {
+      await db.query(`UPDATE sessions SET ${updates.join(", ")} WHERE id = $1`, values);
+      const isEduOnly =
+        Object.keys(profileDetail).length === 1 && Object.prototype.hasOwnProperty.call(profileDetail, "education");
+      await audit(user.name, isEduOnly ? "candidate_education" : "candidate_profile", `session:${id}`, profileDetail);
+    }
+
+    if (parsed.data.status !== undefined || parsed.data.notes !== undefined) {
+      await db.query(
+        `INSERT INTO reviews (session_id, status, notes, reviewer, updated_at)
+         VALUES ($1, COALESCE($2, 'new'), COALESCE($3, ''), $4, now())
+         ON CONFLICT (session_id) DO UPDATE SET
+           status = COALESCE($2, reviews.status), notes = COALESCE($3, reviews.notes),
+           reviewer = $4, updated_at = now()`,
+        [id, parsed.data.status ?? null, parsed.data.notes ?? null, user.name],
+      );
+      await audit(user.name, parsed.data.status ? "review_status" : "review_notes", `session:${id}`, {
+        ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+        ...(parsed.data.notes !== undefined ? { notes: parsed.data.notes } : {}),
+      });
+    }
+    return c.json({ ok: true });
+  });
+
+  app.delete("/candidates/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+    const user = c.get("user");
+    const { rows } = await db.query<{ id: number; name: string; code: string; has_submission: boolean }>(
+      `SELECT s.id, s.name, s.code, EXISTS (SELECT 1 FROM submissions sub WHERE sub.session_id = s.id) AS has_submission
+       FROM sessions s WHERE s.id = $1`,
+      [id],
+    );
+    const target = rows[0];
+    if (!target) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+    if (target.has_submission && user.role !== "super_admin") {
+      return apiError(c, 403, "FORBIDDEN", "已提交 AI 初面记录的候选人仅超级管理员可删除");
+    }
+    await db.query("DELETE FROM sessions WHERE id = $1", [id]);
+    await audit(user.name, "candidate_delete", `session:${id}`, { name: target.name, code: target.code });
+    return c.json({ ok: true });
+  });
+
+  app.post("/candidates/:id/rescore", async (c) => {
+    const id = Number(c.req.param("id"));
+    const { rowCount } = await db.query(
+      `UPDATE sessions SET status = 'submitted'
+       WHERE id = $1 AND status IN ('scored', 'score_failed') AND EXISTS (SELECT 1 FROM submissions WHERE session_id = $1)`,
+      [id],
+    );
+    if (!rowCount) return apiError(c, 409, "BAD_REQUEST", "当前状态不能重新评分");
+    await enqueue(db, "score", { session_id: id });
+    await audit(c.get("user").name, "rescore", `session:${id}`);
+    return c.json({ ok: true }, 202);
+  });
+
+  // ---------- 简历附件 ----------
+
+  app.post(
+    "/candidates/:id/attachments",
+    bodyLimit({ maxSize: MAX_ATTACHMENT_BYTES + 1024 * 1024, onError: (c) => apiError(c, 413, "BAD_REQUEST", "附件大小不能超过 10 MB") }),
+    async (c) => {
+      const id = Number(c.req.param("id"));
+      if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+      const sessRes = await db.query<{ id: number; education: string; work_years: string; phone_hash: string | null }>(
+        "SELECT id, education, work_years, phone_hash FROM sessions WHERE id = $1",
+        [id],
+      );
+      const sess = sessRes.rows[0];
+      if (!sess) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+
+      const body = await c.req.parseBody().catch(() => null);
+      const rawFile = body && typeof body === "object" ? (body as Record<string, unknown>).file : null;
+      if (!(rawFile instanceof File)) {
+        return apiError(c, 422, "VALIDATION_FAILED", "请选择要上传的简历附件文件");
+      }
+      if (rawFile.size <= 0) return apiError(c, 422, "VALIDATION_FAILED", "附件文件不能为空");
+      if (rawFile.size > MAX_ATTACHMENT_BYTES) return apiError(c, 413, "BAD_REQUEST", "附件大小不能超过 10 MB");
+
+      const filename = sanitizeFilename(rawFile.name);
+      const ext = path.extname(filename).toLowerCase();
+      const canonicalMime = ALLOWED_EXT_MIME[ext];
+      if (!canonicalMime) {
+        return apiError(c, 422, "VALIDATION_FAILED", "仅支持 PDF、DOC/DOCX、Markdown、TXT、PNG/JPG/WEBP 格式的简历附件");
+      }
+      const buffer = Buffer.from(await rawFile.arrayBuffer());
+      const user = c.get("user");
+      const { rows } = await db.query(
+        `INSERT INTO candidate_attachments (session_id, filename, mime_type, size_bytes, content, uploaded_by)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, filename, mime_type, size_bytes, uploaded_by, created_at`,
+        [id, filename, canonicalMime, buffer.length, buffer, user.name],
+      );
+
+      // 若候选人尚缺少学历、工作年限或手机号，自动尝试 AI 识别补全空字段（不影响已有字段）
+      let parsedSummary: { fields: { name: string; phone: string; education: string; work_years: string }; method: string } | null = null;
+      if (!sess.education || !sess.work_years || !sess.phone_hash) {
+        try {
+          const parsed = await resumeParser.parse({ filename, mimeType: canonicalMime, buffer });
+          const nextEdu = !sess.education && parsed.fields.education ? normalizeEducation(parsed.fields.education) : null;
+          const nextYears = !sess.work_years && parsed.fields.work_years ? normalizeWorkYears(parsed.fields.work_years) : null;
+          const nextPhone = !sess.phone_hash && isValidCnPhone(parsed.fields.phone) ? normalizePhone(parsed.fields.phone) : null;
+          if (nextEdu || nextYears || nextPhone) {
+            await db.query(
+              `UPDATE sessions
+               SET education = COALESCE($2, education),
+                   work_years = COALESCE($3, work_years),
+                   contact_enc = COALESCE($4, contact_enc),
+                   phone_hash = COALESCE($5, phone_hash),
+                   resume_parse_status = $6
+               WHERE id = $1`,
+              [
+                id,
+                nextEdu,
+                nextYears,
+                nextPhone ? encrypt(nextPhone, config.CONTACT_ENC_KEY) : null,
+                nextPhone ? computePhoneHash(config.SESSION_SECRET, nextPhone) : null,
+                parsed.status,
+              ],
+            );
+          }
+          parsedSummary = { fields: parsed.fields, method: parsed.method };
+        } catch {
+          // 补全识别失败不影响附件正常归档
+        }
+      }
+
+      await audit(user.name, "attachment_upload", `session:${id}`, { attachment_id: rows[0].id, filename, size_bytes: buffer.length });
+      return c.json({ attachment: rows[0], ...(parsedSummary ? { parsed: parsedSummary } : {}) }, 201);
+    },
+  );
+
+  app.get("/candidates/:id/attachments/:attId", async (c) => {
+    const id = Number(c.req.param("id"));
+    const attId = Number(c.req.param("attId"));
+    if (!Number.isInteger(id) || !Number.isInteger(attId)) return apiError(c, 404, "NOT_FOUND", "附件不存在");
+    const { rows } = await db.query<{ filename: string; mime_type: string; content: Buffer }>(
+      "SELECT filename, mime_type, content FROM candidate_attachments WHERE session_id = $1 AND id = $2",
+      [id, attId],
+    );
+    const att = rows[0];
+    if (!att) return apiError(c, 404, "NOT_FOUND", "附件不存在");
+    const wantInline = c.req.query("inline") === "1" && INLINE_PREVIEW_MIMES.has(att.mime_type);
+    return c.body(new Uint8Array(att.content), 200, {
+      "content-type": att.mime_type,
+      "content-disposition": contentDisposition(att.filename, wantInline),
+      "cache-control": "private, no-store",
+    });
+  });
+
+  app.delete("/candidates/:id/attachments/:attId", async (c) => {
+    const id = Number(c.req.param("id"));
+    const attId = Number(c.req.param("attId"));
+    if (!Number.isInteger(id) || !Number.isInteger(attId)) return apiError(c, 404, "NOT_FOUND", "附件不存在");
+    const { rows } = await db.query<{ filename: string }>(
+      "DELETE FROM candidate_attachments WHERE session_id = $1 AND id = $2 RETURNING filename",
+      [id, attId],
+    );
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "附件不存在");
+    await audit(c.get("user").name, "attachment_delete", `session:${id}`, { attachment_id: attId, filename: rows[0].filename });
+    return c.json({ ok: true });
+  });
+
+  // ---------- 面试日程与飞书日历同步（超管与 HR 均可操作） ----------
+
+  app.get("/schedules", async (c) => {
+    const { rows } = await db.query(
+      `SELECT isch.*, s.name AS candidate_name, s.code AS candidate_code, b.name AS bot_name
+       FROM interview_schedules isch
+       JOIN sessions s ON s.id = isch.session_id
+       LEFT JOIN feishu_bots b ON b.id = isch.bot_id
+       ORDER BY isch.start_at DESC
+       LIMIT 100`,
+    );
+    return c.json({ items: rows });
+  });
+
+  app.post("/candidates/:id/schedules", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+    const exists = await db.query("SELECT id, name FROM sessions WHERE id = $1", [id]);
+    if (!exists.rowCount) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+
+    const parsed = CreateScheduleBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "面试日程参数不正确");
+    }
+    const d = parsed.data;
+    const user = c.get("user");
+    if (d.bot_id != null) {
+      const botCheck = await db.query<{ enabled: boolean }>("SELECT enabled FROM feishu_bots WHERE id = $1", [d.bot_id]);
+      if (!botCheck.rows[0] || !botCheck.rows[0].enabled) {
+        return apiError(c, 422, "VALIDATION_FAILED", "所选飞书机器人不存在或已停用");
+      }
+    }
+
+    const { rows } = await db.query<{ id: number }>(
+      `INSERT INTO interview_schedules
+         (session_id, bot_id, title, start_at, end_at, interviewer_name, interviewer_open_id, location, notes, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING id`,
+      [
+        id,
+        d.bot_id ?? null,
+        d.title,
+        d.start_at,
+        d.end_at,
+        d.interviewer_name,
+        d.interviewer_open_id || null,
+        d.location,
+        d.notes,
+        user.name,
+      ],
+    );
+    const scheduleId = Number(rows[0]!.id);
+
+    // 若候选人尚处于新提交/待定，自动推进到「已约面」
+    await db.query(
+      `INSERT INTO reviews (session_id, status, notes, reviewer, updated_at)
+       VALUES ($1, 'invite', '', $2, now())
+       ON CONFLICT (session_id) DO UPDATE SET
+         status = CASE WHEN reviews.status IN ('new', 'hold') THEN 'invite' ELSE reviews.status END,
+         reviewer = $2, updated_at = now()`,
+      [id, user.name],
+    );
+
+    const synced = await syncScheduleToFeishu(db, config, scheduleId, user.name, deps.fetchFn);
+    await audit(user.name, "interview_schedule", `session:${id}`, {
+      schedule_id: scheduleId,
+      title: d.title,
+      start_at: d.start_at,
+      sync_status: synced.sync_status,
+    });
+    return c.json({ schedule: synced }, 201);
+  });
+
+  app.post("/schedules/:scheduleId/sync", async (c) => {
+    const scheduleId = Number(c.req.param("scheduleId"));
+    if (!Number.isInteger(scheduleId)) return apiError(c, 404, "NOT_FOUND", "面试日程不存在");
+    try {
+      const synced = await syncScheduleToFeishu(db, config, scheduleId, c.get("user").name, deps.fetchFn);
+      return c.json({ schedule: synced });
+    } catch (err) {
+      return apiError(c, 404, "NOT_FOUND", err instanceof Error ? err.message : "同步失败");
+    }
+  });
+
+  app.delete("/schedules/:scheduleId", async (c) => {
+    const scheduleId = Number(c.req.param("scheduleId"));
+    if (!Number.isInteger(scheduleId)) return apiError(c, 404, "NOT_FOUND", "面试日程不存在");
+    const { rows } = await db.query<{ session_id: number; title: string }>(
+      "DELETE FROM interview_schedules WHERE id = $1 RETURNING session_id, title",
+      [scheduleId],
+    );
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "面试日程不存在");
+    await audit(c.get("user").name, "interview_schedule_delete", `session:${rows[0].session_id}`, {
+      schedule_id: scheduleId,
+      title: rows[0].title,
+    });
+    return c.json({ ok: true });
+  });
+
+  // ---------- 用户管理（仅超级管理员） ----------
+
+  app.get("/users", async (c) => {
+    await ensureDefaultAdmin();
+    const { rows } = await db.query(
+      `SELECT id, username, name, role, title, email, feishu_open_id, status, last_login_at, created_by, created_at, updated_at,
+              (lower(username) = 'admin') AS is_builtin
+       FROM admin_users
+       ORDER BY (lower(username) = 'admin') DESC, role DESC, created_at DESC`,
+    );
+    return c.json({ items: rows });
+  });
+
+  app.post("/users", async (c) => {
+    const parsed = CreateUserBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "用户信息格式不正确");
+    }
+    const d = parsed.data;
+    if (d.username.toLowerCase() === "admin") {
+      return apiError(c, 422, "VALIDATION_FAILED", "admin 为系统保留超管账号名，请更换其他账号");
+    }
+    const actor = c.get("user").name;
+    try {
+      const { rows } = await db.query(
+        `INSERT INTO admin_users (username, name, role, title, email, feishu_open_id, password_hash, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id, username, name, role, title, email, feishu_open_id, status, last_login_at, created_by, created_at, updated_at,
+                   (lower(username) = 'admin') AS is_builtin`,
+        [
+          d.username,
+          d.name,
+          d.role,
+          d.title || (d.role === "super_admin" ? "超级管理员" : "HR 招聘专员"),
+          d.email || null,
+          d.feishu_open_id || null,
+          hashPassword(d.password),
+          actor,
+        ],
+      );
+      await audit(actor, "user_create", `user:${rows[0].id}`, { username: d.username, name: d.name, role: d.role, title: d.title });
+      return c.json({ user: rows[0] }, 201);
+    } catch (err) {
+      if ((err as { code?: string }).code === "23505") {
+        return apiError(c, 409, "CONFLICT", "该登录账号已存在，请更换账号名");
+      }
+      throw err;
+    }
+  });
+
+  app.patch("/users/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "用户不存在");
+    const parsed = PatchUserBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "更新参数不正确");
+    }
+    const d = parsed.data;
+    const me = c.get("user");
+    const targetRes = await db.query<{ id: number; username: string; role: AdminRole }>(
+      "SELECT id, username, role FROM admin_users WHERE id = $1 LIMIT 1",
+      [id],
+    );
+    const target = targetRes.rows[0];
+    if (!target) return apiError(c, 404, "NOT_FOUND", "用户不存在");
+
+    const isSelf = me.id === id;
+    const isBuiltin = target.username.toLowerCase() === "admin";
+    if ((isSelf || isBuiltin) && d.status === "disabled") {
+      return apiError(c, 409, "BAD_REQUEST", isBuiltin ? "系统内置超级管理员不可停用" : "不能停用当前正在登录的账号");
+    }
+    if ((isSelf || isBuiltin) && d.role && d.role !== "super_admin") {
+      return apiError(c, 409, "BAD_REQUEST", isBuiltin ? "系统内置超级管理员不可降级角色" : "不能降级当前正在登录的账号角色");
+    }
+    if (isSelf && d.password) {
+      return apiError(c, 400, "BAD_REQUEST", "修改当前登录账号的密码请使用「修改密码」功能并验证当前密码");
+    }
+
+    const pwdHash = d.password ? hashPassword(d.password) : null;
+    const { rows } = await db.query(
+      `UPDATE admin_users
+       SET name = COALESCE($2, name),
+           role = COALESCE($3, role),
+           title = COALESCE($4, title),
+           email = CASE WHEN $5::boolean THEN $6 ELSE email END,
+           feishu_open_id = CASE WHEN $7::boolean THEN $8 ELSE feishu_open_id END,
+           status = COALESCE($9, status),
+           password_hash = COALESCE($10, password_hash),
+           updated_at = now()
+       WHERE id = $1
+       RETURNING id, username, name, role, title, email, feishu_open_id, status, last_login_at, created_by, created_at, updated_at,
+                 password_hash, (lower(username) = 'admin') AS is_builtin`,
+      [
+        id,
+        d.name ?? null,
+        d.role ?? null,
+        d.title ?? null,
+        d.email !== undefined,
+        d.email || null,
+        d.feishu_open_id !== undefined,
+        d.feishu_open_id || null,
+        d.status ?? null,
+        pwdHash,
+      ],
+    );
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "用户不存在");
+    const { password_hash: updatedPasswordHash, ...publicUser } = rows[0] as Record<string, unknown> & {
+      id: number;
+      username: string;
+      name: string;
+      role: AdminRole;
+      title: string;
+      password_hash: string;
+    };
+    if (isSelf && me.via !== "cli") {
+      setSessionCookie(
+        c,
+        secret,
+        {
+          id: Number(publicUser.id),
+          username: publicUser.username,
+          name: publicUser.name,
+          role: publicUser.role,
+          title: publicUser.title,
+          via: me.via,
+        },
+        secure,
+        Date.now(),
+        passwordVersion(secret, updatedPasswordHash),
+      );
+    }
+    await audit(me.name, "user_update", `user:${id}`, {
+      username: target.username,
+      role: d.role,
+      title: d.title,
+      status: d.status,
+      password_reset: Boolean(d.password),
+      self: isSelf,
+    });
+    return c.json({ user: publicUser });
+  });
+
+  app.delete("/users/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "用户不存在");
+    const me = c.get("user");
+    if (me.id === id) return apiError(c, 409, "BAD_REQUEST", "不能删除当前正在登录的账号");
+    const existing = await db.query<{ username: string; name: string }>(
+      "SELECT username, name FROM admin_users WHERE id = $1 LIMIT 1",
+      [id],
+    );
+    if (!existing.rows[0]) return apiError(c, 404, "NOT_FOUND", "用户不存在");
+    if (existing.rows[0].username.toLowerCase() === "admin") {
+      return apiError(c, 409, "BAD_REQUEST", "系统内置超级管理员账号不可删除");
+    }
+    const { rows } = await db.query<{ username: string; name: string }>(
+      "DELETE FROM admin_users WHERE id = $1 RETURNING username, name",
+      [id],
+    );
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "用户不存在");
+    await audit(me.name, "user_delete", `user:${id}`, rows[0]);
+    return c.json({ ok: true });
+  });
+
+  // ---------- 飞书机器人管理（查看全员开放，增删改测试推送仅超级管理员） ----------
+
+  app.get("/bots", async (c) => {
+    const [botsRes, logsRes, schedRes] = await Promise.all([
+      db.query("SELECT * FROM feishu_bots ORDER BY enabled DESC, created_at DESC"),
+      db.query(
+        `SELECT l.*, b.name AS bot_name
+         FROM bot_push_logs l
+         LEFT JOIN feishu_bots b ON b.id = l.bot_id
+         ORDER BY l.created_at DESC, l.id DESC
+         LIMIT 30`,
+      ),
+      db.query(
+        `SELECT isch.*, s.name AS candidate_name, s.code AS candidate_code, b.name AS bot_name
+         FROM interview_schedules isch
+         JOIN sessions s ON s.id = isch.session_id
+         LEFT JOIN feishu_bots b ON b.id = isch.bot_id
+         ORDER BY isch.start_at DESC
+         LIMIT 50`,
+      ),
+    ]);
+    const isSuper = c.get("user").role === "super_admin";
+    return c.json({
+      items: botsRes.rows.map((r) => sanitizeBotRow(r as Record<string, unknown>, isSuper)),
+      logs: isSuper ? logsRes.rows : [],
+      schedules: schedRes.rows,
+    });
+  });
+
+  app.post("/bots", requireSuperAdmin(), async (c) => {
+    const parsed = CreateBotBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "机器人配置格式不正确");
+    }
+    const d = parsed.data;
+    const actor = c.get("user").name;
+    const { rows } = await db.query(
+      `INSERT INTO feishu_bots
+         (name, webhook_url, webhook_secret_enc, app_id, app_secret_enc, calendar_id,
+          enabled, notify_on_score, daily_report_enabled, daily_report_time, calendar_sync_enabled, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       RETURNING *`,
+      [
+        d.name,
+        d.webhook_url,
+        d.webhook_secret ? encrypt(d.webhook_secret, config.CONTACT_ENC_KEY) : null,
+        d.app_id || null,
+        d.app_secret ? encrypt(d.app_secret, config.CONTACT_ENC_KEY) : null,
+        d.calendar_id || null,
+        d.enabled,
+        d.notify_on_score,
+        d.daily_report_enabled,
+        d.daily_report_time,
+        d.calendar_sync_enabled,
+        actor,
+      ],
+    );
+    await audit(actor, "bot_create", `bot:${rows[0].id}`, {
+      name: d.name,
+      daily_report_enabled: d.daily_report_enabled,
+      daily_report_time: d.daily_report_time,
+      calendar_sync_enabled: d.calendar_sync_enabled,
+    });
+    return c.json({ bot: sanitizeBotRow(rows[0] as Record<string, unknown>, true) }, 201);
+  });
+
+  app.patch("/bots/:id", requireSuperAdmin(), async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "飞书机器人不存在");
+    const parsed = PatchBotBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "机器人配置格式不正确");
+    }
+    const d = parsed.data;
+    const updateWebhookSecret = d.webhook_secret !== undefined && d.webhook_secret !== "";
+    const clearWebhookSecret = d.webhook_secret === null;
+    const updateAppSecret = d.app_secret !== undefined && d.app_secret !== "";
+    const clearAppSecret = d.app_secret === null;
+
+    const { rows } = await db.query(
+      `UPDATE feishu_bots
+       SET name = COALESCE($2, name),
+           webhook_url = COALESCE($3, webhook_url),
+           webhook_secret_enc = CASE WHEN $4::boolean THEN NULL WHEN $5::boolean THEN $6 ELSE webhook_secret_enc END,
+           app_id = CASE WHEN $7::boolean THEN $8 ELSE app_id END,
+           app_secret_enc = CASE WHEN $9::boolean THEN NULL WHEN $10::boolean THEN $11 ELSE app_secret_enc END,
+           calendar_id = CASE WHEN $12::boolean THEN $13 ELSE calendar_id END,
+           enabled = COALESCE($14, enabled),
+           notify_on_score = COALESCE($15, notify_on_score),
+           daily_report_enabled = COALESCE($16, daily_report_enabled),
+           daily_report_time = COALESCE($17, daily_report_time),
+           calendar_sync_enabled = COALESCE($18, calendar_sync_enabled),
+           updated_at = now()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        id,
+        d.name ?? null,
+        d.webhook_url ?? null,
+        clearWebhookSecret,
+        updateWebhookSecret,
+        updateWebhookSecret ? encrypt(d.webhook_secret!, config.CONTACT_ENC_KEY) : null,
+        d.app_id !== undefined,
+        d.app_id || null,
+        clearAppSecret,
+        updateAppSecret,
+        updateAppSecret ? encrypt(d.app_secret!, config.CONTACT_ENC_KEY) : null,
+        d.calendar_id !== undefined,
+        d.calendar_id || null,
+        d.enabled ?? null,
+        d.notify_on_score ?? null,
+        d.daily_report_enabled ?? null,
+        d.daily_report_time ?? null,
+        d.calendar_sync_enabled ?? null,
+      ],
+    );
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "飞书机器人不存在");
+    await audit(c.get("user").name, "bot_update", `bot:${id}`, { name: d.name, enabled: d.enabled });
+    return c.json({ bot: sanitizeBotRow(rows[0] as Record<string, unknown>, true) });
+  });
+
+  app.delete("/bots/:id", requireSuperAdmin(), async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "飞书机器人不存在");
+    const { rows } = await db.query<{ name: string }>("DELETE FROM feishu_bots WHERE id = $1 RETURNING name", [id]);
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "飞书机器人不存在");
+    await audit(c.get("user").name, "bot_delete", `bot:${id}`, { name: rows[0].name });
+    return c.json({ ok: true });
+  });
+
+  app.post("/bots/:id/test", requireSuperAdmin(), async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "飞书机器人不存在");
+    const { rows } = await db.query<BotRecord>("SELECT * FROM feishu_bots WHERE id = $1", [id]);
+    const bot = rows[0];
+    if (!bot) return apiError(c, 404, "NOT_FOUND", "飞书机器人不存在");
+
+    const actor = c.get("user").name;
+    const whSecret = decryptOptional(bot.webhook_secret_enc, config.CONTACT_ENC_KEY);
+    const appSecret = decryptOptional(bot.app_secret_enc, config.CONTACT_ENC_KEY);
+
+    try {
+      await sendWebhook(bot.webhook_url, whSecret, buildTestCard(bot.name, `${config.publicBaseUrl}/admin`), deps.fetchFn);
+      let calendarChecked = false;
+      if (bot.calendar_sync_enabled && bot.app_id && appSecret) {
+        await getTenantAccessToken(bot.app_id, appSecret, deps.fetchFn);
+        calendarChecked = true;
+      }
+      const msg = calendarChecked ? "Webhook 推送与飞书日历凭证校验均通过" : "Webhook 测试卡片已成功发送";
+      await db.query(
+        "UPDATE feishu_bots SET last_test_status = 'ok', last_test_at = now(), last_error = NULL, updated_at = now() WHERE id = $1",
+        [id],
+      );
+      await logBotPush(db, { botId: id, kind: "test", status: "ok", summary: msg, actor });
+      return c.json({ ok: true, calendar_checked: calendarChecked, message: msg });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await db.query(
+        "UPDATE feishu_bots SET last_test_status = 'failed', last_test_at = now(), last_error = $2, updated_at = now() WHERE id = $1",
+        [id, msg],
+      );
+      await logBotPush(db, { botId: id, kind: "test", status: "failed", summary: "连通性测试失败", error: msg, actor });
+      return apiError(c, 502, "FEISHU_ERROR", msg);
+    }
+  });
+
+  app.post("/bots/:id/push-daily", requireSuperAdmin(), async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "飞书机器人不存在");
+    const { rows } = await db.query<BotRecord>("SELECT * FROM feishu_bots WHERE id = $1", [id]);
+    const bot = rows[0];
+    if (!bot) return apiError(c, 404, "NOT_FOUND", "飞书机器人不存在");
+
+    try {
+      const report = await pushDailyReportToBot(db, config, bot, c.get("user").name, deps.fetchFn);
+      await audit(c.get("user").name, "bot_push_daily", `bot:${id}`, { date: report.date });
+      return c.json({ ok: true, report });
+    } catch (err) {
+      return apiError(c, 502, "FEISHU_ERROR", err instanceof Error ? err.message : "日报推送失败");
+    }
+  });
+
+  // ---------- CLI 设备授权管理（仅超级管理员 / 已授权永久 CLI 设备） ----------
+
+  app.get("/cli/devices", async (c) => {
+    const { rows } = await db.query(
+      `SELECT id, device_code, name, hostname, platform, status, token_prefix, role,
+              approved_by, approved_at, revoked_by, revoked_at, pair_expires_at, expires_at,
+              last_used_at, last_ip, created_at
+       FROM cli_devices
+       ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at DESC
+       LIMIT 100`,
+    );
+    return c.json({ items: rows });
+  });
+
+  app.post("/cli/devices/:code/approve", async (c) => {
+    const rawParam = c.req.param("code").trim();
+    const isId = /^\d+$/.test(rawParam);
+    const { rows } = await db.query<{ id: number; device_code: string; name: string; status: string; pair_expires_at: Date }>(
+      isId
+        ? "SELECT id, device_code, name, status, pair_expires_at FROM cli_devices WHERE id = $1"
+        : "SELECT id, device_code, name, status, pair_expires_at FROM cli_devices WHERE device_code = $1",
+      [isId ? Number(rawParam) : rawParam.toUpperCase()],
+    );
+    const dev = rows[0];
+    if (!dev) return apiError(c, 404, "NOT_FOUND", "待审批设备不存在");
+    if (dev.status !== "pending") return apiError(c, 409, "CONFLICT", "该设备当前不处于待审批状态");
+    if (dev.pair_expires_at.getTime() < Date.now()) return apiError(c, 410, "EXPIRED", "该配对短码已超时，请重新发起配对");
+
+    const rawToken = `lkh_${randomToken(32)}`;
+    const tokenHash = sha256Hex(rawToken);
+    const tokenPrefix = rawToken.slice(0, 12);
+    const claimEnc = encrypt(rawToken, config.CONTACT_ENC_KEY);
+    const actor = c.get("user").name;
+
+    const updated = await db.query(
+      `UPDATE cli_devices
+       SET status = 'active', role = 'super_admin', token_hash = $2, token_prefix = $3,
+           pending_claim_token_enc = $4, approved_by = $5, approved_at = now(), expires_at = NULL
+       WHERE id = $1
+       RETURNING id, device_code, name, hostname, platform, status, token_prefix, role, approved_by, approved_at, expires_at, created_at`,
+      [dev.id, tokenHash, tokenPrefix, claimEnc, actor],
+    );
+    await audit(actor, "cli_device_approve", `device:${dev.id}`, { device_code: dev.device_code, name: dev.name, permanent: true });
+    return c.json({ device: updated.rows[0] });
+  });
+
+  app.post("/cli/devices/:code/reject", async (c) => {
+    const rawParam = c.req.param("code").trim();
+    const isId = /^\d+$/.test(rawParam);
+    const { rows } = await db.query<{ id: number; device_code: string; name: string }>(
+      isId
+        ? "UPDATE cli_devices SET status = 'rejected', pending_claim_token_enc = NULL WHERE id = $1 AND status = 'pending' RETURNING id, device_code, name"
+        : "UPDATE cli_devices SET status = 'rejected', pending_claim_token_enc = NULL WHERE device_code = $1 AND status = 'pending' RETURNING id, device_code, name",
+      [isId ? Number(rawParam) : rawParam.toUpperCase()],
+    );
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "未找到待审批的配对设备");
+    await audit(c.get("user").name, "cli_device_reject", `device:${rows[0].id}`, rows[0]);
+    return c.json({ ok: true });
+  });
+
+  app.post("/cli/devices/:id/revoke", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "设备不存在");
+    const actor = c.get("user").name;
+    const { rows } = await db.query<{ device_code: string; name: string }>(
+      `UPDATE cli_devices
+       SET status = 'revoked', pending_claim_token_enc = NULL, revoked_by = $2, revoked_at = now()
+       WHERE id = $1 AND status = 'active'
+       RETURNING device_code, name`,
+      [id, actor],
+    );
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "设备不存在或已被吊销");
+    await audit(actor, "cli_device_revoke", `device:${id}`, rows[0]);
+    return c.json({ ok: true });
+  });
+
+  // ---------- 前端页面零停机线上发布与秒级回滚 ----------
+
+  app.get("/web/releases", async (c) => {
+    const { rows } = await db.query(
+      `SELECT id, release_no, note, manifest, file_count, total_bytes, bundle_sha256, is_active, created_by, created_at
+       FROM web_releases
+       ORDER BY id DESC
+       LIMIT 50`,
+    );
+    const active = rows.find((r) => r.is_active);
+    return c.json({ active_release_no: active?.release_no ?? null, items: rows });
+  });
+
+  app.post(
+    "/web/releases",
+    bodyLimit({ maxSize: 15 * 1024 * 1024, onError: (c) => apiError(c, 413, "BAD_REQUEST", "页面发布包超过 15 MB 上限") }),
+    async (c) => {
+      const parsed = WebReleaseBody.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) {
+        return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "发布包格式不正确");
+      }
+      const actor = c.get("user").name;
+      try {
+        const release = await createWebRelease(db, {
+          note: parsed.data.note,
+          files: parsed.data.files,
+          actor,
+        });
+        await audit(actor, "web_release_deploy", `release:${release.release_no}`, {
+          note: release.note,
+          file_count: release.file_count,
+          total_bytes: release.total_bytes,
+          bundle_sha256: release.bundle_sha256,
+        });
+        return c.json({ release }, 201);
+      } catch (err) {
+        return apiError(c, 422, "VALIDATION_FAILED", err instanceof Error ? err.message : "页面发布校验失败");
+      }
+    },
+  );
+
+  app.post("/web/releases/:releaseNo/rollback", async (c) => {
+    const releaseNo = c.req.param("releaseNo").trim();
+    const actor = c.get("user").name;
+    try {
+      const result = await rollbackWebRelease(db, releaseNo);
+      await audit(actor, "web_release_rollback", `release:${releaseNo}`, result);
+      return c.json({ ok: true, ...result });
+    } catch (err) {
+      return apiError(c, 404, "NOT_FOUND", err instanceof Error ? err.message : "回滚失败");
+    }
+  });
+
+  // ---------- 代码 / 面试协议迭代发布与回滚 ----------
+
+  app.get("/code/releases", async (c) => {
+    const { rows } = await db.query(
+      `SELECT id, release_no, kind, note, version, git_commit, git_branch, checksum, check_summary, is_active, created_by, created_at
+       FROM code_releases
+       ORDER BY id DESC
+       LIMIT 50`,
+    );
+    const activeBrief = rows.find((r) => r.kind === "brief" && r.is_active);
+    return c.json({ active_brief_release_no: activeBrief?.release_no ?? null, items: rows });
+  });
+
+  app.post("/code/releases", async (c) => {
+    const parsed = CodeReleaseBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "代码发布参数不正确");
+    }
+    const d = parsed.data;
+    if (d.kind === "brief" && (!d.payload || !d.payload.trim())) {
+      return apiError(c, 422, "VALIDATION_FAILED", "发布面试协议更新时必须提供 payload 内容");
+    }
+    const actor = c.get("user").name;
+    const releaseNo = makeReleaseNo("CODE");
+    const checksum = d.checksum || (d.payload ? sha256Hex(d.payload) : "");
+    const version =
+      d.version || (d.payload ? (/^version:\s*(.+)$/m.exec(d.payload)?.[1]?.trim() ?? "") : "");
+
+    const release = await withTx(db, async (tx) => {
+      if (d.kind === "brief") {
+        await tx.query("UPDATE code_releases SET is_active = false WHERE kind = 'brief' AND is_active = true");
+      }
+      const { rows } = await tx.query(
+        `INSERT INTO code_releases
+           (release_no, kind, note, version, git_commit, git_branch, checksum, check_summary, payload, is_active, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         RETURNING id, release_no, kind, note, version, git_commit, git_branch, checksum, check_summary, is_active, created_by, created_at`,
+        [
+          releaseNo,
+          d.kind,
+          d.note,
+          version,
+          d.git_commit,
+          d.git_branch,
+          checksum,
+          JSON.stringify(d.check_summary),
+          d.payload ?? null,
+          d.kind === "brief",
+          actor,
+        ],
+      );
+      return rows[0];
+    });
+    await audit(actor, "code_release_create", `code:${releaseNo}`, { kind: d.kind, note: d.note, version, git_commit: d.git_commit });
+    return c.json({ release }, 201);
+  });
+
+  app.post("/code/releases/:releaseNo/rollback", async (c) => {
+    const releaseNo = c.req.param("releaseNo").trim();
+    const actor = c.get("user").name;
+    if (releaseNo === "disk" || releaseNo === "default") {
+      await db.query("UPDATE code_releases SET is_active = false WHERE kind = 'brief' AND is_active = true");
+      await audit(actor, "code_release_rollback", "code:disk", { active_brief_release_no: null });
+      return c.json({ ok: true, active_brief_release_no: null });
+    }
+    const target = await db.query<{ id: number; kind: string }>("SELECT id, kind FROM code_releases WHERE release_no = $1", [releaseNo]);
+    if (!target.rows[0] || target.rows[0].kind !== "brief") {
+      return apiError(c, 404, "NOT_FOUND", `可回滚的协议版本 ${releaseNo} 不存在`);
+    }
+    await withTx(db, async (tx) => {
+      await tx.query("UPDATE code_releases SET is_active = false WHERE kind = 'brief' AND is_active = true");
+      await tx.query("UPDATE code_releases SET is_active = true WHERE id = $1", [target.rows[0]!.id]);
+    });
+    await audit(actor, "code_release_rollback", `code:${releaseNo}`, { active_brief_release_no: releaseNo });
+    return c.json({ ok: true, active_brief_release_no: releaseNo });
+  });
+
+  // ---------- 审计日志查询 ----------
+
+  app.get("/audit", async (c) => {
+    const limit = Math.min(200, Math.max(1, Number(c.req.query("limit") || 50) || 50));
+    const action = c.req.query("action")?.trim() || null;
+    const actor = c.req.query("actor")?.trim() || null;
+    const { rows } = await db.query(
+      `SELECT id, actor, action, target, detail, at
+       FROM audit_logs
+       WHERE ($1::text IS NULL OR action = $1)
+         AND ($2::text IS NULL OR strpos(lower(actor), lower($2)) > 0)
+       ORDER BY id DESC
+       LIMIT $3`,
+      [action, actor, limit],
+    );
+    return c.json({ items: rows });
+  });
+
+  return {
+    app,
+    currentUser: (c: Parameters<typeof currentUser>[0]) => currentUser(c, secret),
+    resolveActiveUser: (c: Parameters<typeof currentUser>[0]) => resolveActiveUser(c, secret, db, secure, config.TRUST_PROXY),
+  };
+}

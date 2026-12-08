@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>提交面试记录 · JobAI 招聘</title>
+<meta name="description" content="粘贴并校验 AI 生成的JobAI GEO 运营初面记录 JSON，一键提交给创始人招聘负责人。">
+<meta name="robots" content="noindex, follow">
+<meta name="theme-color" content="#f5f7fa">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f62fe'/%3E%3Cpath d='M16 7 7 11.5 16 16l9-4.5L16 7zm-9 9.5L16 21l9-4.5m-18 4L16 25l9-4.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/base.css">
+<style>
+  .top { height: 56px; display: flex; align-items: center; max-width: 680px; margin: 0 auto; padding: 0 20px; }
+  .logo { font-weight: 700; font-size: 17px; color: var(--text); }
+  .logo span { color: var(--primary); }
+  main { max-width: 680px; margin: 0 auto; padding: 8px 20px 64px; }
+  .panel { padding: 28px; display: grid; gap: 16px; }
+  h1 { font-size: 20px; }
+  label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 6px; }
+  textarea {
+    width: 100%; min-height: 320px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; resize: vertical;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; line-height: 1.6; background: #fbfcfd;
+  }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .check { font-size: 13px; min-height: 20px; }
+  .check.ok { color: var(--good); }
+  .check.err { color: #c62828; }
+  .done { display: none; text-align: center; padding: 56px 28px; }
+  .done.show { display: block; }
+  .done .mark { width: 56px; height: 56px; margin: 0 auto 18px; border-radius: 50%; background: var(--good-soft); color: var(--good); display: grid; place-items: center; font-size: 26px; }
+  .done p { color: #3b4250; margin-top: 10px; }
+  .sign { color: var(--muted); margin-top: 18px; font-size: 14px; }
+</style>
+</head>
+<body>
+<header class="top"><a class="logo" href="/geo-ops">JobAI<span>·</span>招聘</a></header>
+<main>
+  <section class="card panel" id="form">
+    <h1>提交面试记录</h1>
+    <div>
+      <label for="code">面试码</label>
+      <input class="input" id="code" placeholder="GEO-XXXXXX" maxlength="14">
+    </div>
+    <div>
+      <label for="json">粘贴 AI 生成的面试记录</label>
+      <textarea id="json" spellcheck="false" placeholder='{ "schema": "jobai.interview.v1", ... }'></textarea>
+    </div>
+    <div class="row">
+      <span class="check" id="check"></span>
+      <button class="btn btn-primary" id="submit" disabled>提交给招聘负责人</button>
+    </div>
+  </section>
+
+  <section class="card done" id="done">
+    <div class="mark">✓</div>
+    <h1>已收到你的面试记录</h1>
+    <p id="doneMsg">我会在 3 个工作日内看完并联系你。</p>
+    <div class="sign">—— 招聘负责人</div>
+  </section>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+  if (params.get("code")) $("code").value = params.get("code").toUpperCase();
+  let payload = null;
+
+  function extract(text) {
+    const m = text.match(/\{[\s\S]*\}/);
+    return m ? m[0] : text;
+  }
+  function fail(msg) {
+    $("check").textContent = msg; $("check").className = "check err"; $("submit").disabled = true; payload = null;
+  }
+
+  function validate() {
+    const raw = $("json").value.trim();
+    if (!raw) { $("check").textContent = ""; $("check").className = "check"; $("submit").disabled = true; return; }
+    let data;
+    try { data = JSON.parse(extract(raw)); }
+    catch { return fail("没有识别到完整的 JSON，请把 AI 输出的代码块整段复制过来"); }
+    const code = $("code").value.trim().toUpperCase();
+    if (data.schema !== "jobai.interview.v1") return fail("缺少 schema 字段或版本不对");
+    if (!/^[A-Z]{2,6}-[A-Z0-9]{6}$/.test(data.code || "")) return fail("code 字段格式不对");
+    if (code && data.code !== code) return fail("记录里的面试码与上方不一致");
+    if (!Array.isArray(data.qa) || data.qa.length !== 10) return fail("qa 需要包含 10 个问答，当前 " + (data.qa?.length ?? 0) + " 个");
+    const missing = data.qa.findIndex(q => !q.question || (q.status !== "skipped" && !q.answer));
+    if (missing > -1) return fail(`第 ${missing + 1} 题缺少问题或回答`);
+    if (!data.candidate?.name || !data.candidate?.contact) return fail("缺少称呼或联系方式");
+    if (data.confirmed_by_candidate !== true) return fail("记录还没有经过你确认，请让 AI 先给你预览");
+    if (!code) $("code").value = data.code;
+    payload = data;
+    $("check").textContent = `格式正确：${data.candidate.name}，10 个问答，${data.supplements?.works?.length || 0} 个作品`;
+    $("check").className = "check ok";
+    $("submit").disabled = false;
+  }
+
+  $("json").addEventListener("input", validate);
+  $("code").addEventListener("input", validate);
+  $("submit").addEventListener("click", async () => {
+    if (!payload) return;
+    $("submit").disabled = true;
+    try {
+      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(payload.code)}/submission`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-submit-via": "paste" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const detail = (data.error?.details || []).map(d => `${d.path} ${d.message}`).slice(0, 3).join("；");
+        throw new Error((data.error?.message || "提交失败") + (detail ? `：${detail}` : ""));
+      }
+      $("form").style.display = "none";
+      $("done").classList.add("show");
+    } catch (err) {
+      fail(err.message);
+      $("submit").disabled = false;
+    }
+  });
+</script>
+</body>
+</html>

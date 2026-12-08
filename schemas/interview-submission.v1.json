@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jobai.example.com/schemas/interview-submission.v1.json",
+  "title": "JobAI AI 初面提交记录 v1",
+  "type": "object",
+  "required": ["schema", "code", "brief_version", "client", "candidate", "context", "qa", "ops_track", "confirmed_by_candidate"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "jobai.interview.v1" },
+    "code": { "type": "string", "pattern": "^[A-Z]{2,6}-[A-Z0-9]{6}$" },
+    "nonce": { "type": "string", "maxLength": 64 },
+    "brief_version": { "type": "string", "maxLength": 32 },
+    "client": {
+      "type": "object",
+      "required": ["product", "channel"],
+      "additionalProperties": false,
+      "properties": {
+        "product": { "type": "string", "maxLength": 64 },
+        "model": { "type": "string", "maxLength": 64 },
+        "channel": { "enum": ["mcp", "http", "paste"] }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "required": ["name", "contact"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "contact": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "education": { "type": "string", "maxLength": 40 }
+      }
+    },
+    "context": {
+      "type": "object",
+      "required": ["consent", "source", "summary"],
+      "additionalProperties": false,
+      "properties": {
+        "consent": { "type": "boolean" },
+        "source": { "enum": ["memory", "self_intro"] },
+        "summary": { "type": "string", "maxLength": 600 }
+      }
+    },
+    "qa": {
+      "type": "array",
+      "minItems": 10,
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": ["slot", "question", "answer", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "slot": { "enum": ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10"] },
+          "question": { "type": "string", "maxLength": 500 },
+          "answer": { "type": "string", "maxLength": 6000 },
+          "input_mode": { "enum": ["voice", "text", "unknown"] },
+          "asked_at": { "type": "string" },
+          "answered_at": { "type": "string" },
+          "status": { "enum": ["answered", "skipped"] },
+          "follow_ups": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "required": ["question", "answer"],
+              "additionalProperties": false,
+              "properties": {
+                "question": { "type": "string", "maxLength": 500 },
+                "answer": { "type": "string", "maxLength": 4000 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ops_track": { "enum": ["content_growth", "project", "data"] },
+    "supplements": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "works": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "required": ["url"],
+            "additionalProperties": false,
+            "properties": {
+              "url": { "type": "string", "format": "uri", "maxLength": 500 },
+              "note": { "type": "string", "maxLength": 300 }
+            }
+          }
+        },
+        "geo_seo_automation": { "type": "string", "maxLength": 2000 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "questions_for_host": { "type": "string", "maxLength": 1000 }
+      }
+    },
+    "started_at": { "type": "string" },
+    "ended_at": { "type": "string" },
+    "confirmed_by_candidate": { "const": true }
+  }
+}
