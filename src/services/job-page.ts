@@ -34,7 +34,7 @@ function buildBootstrapScript(job: JobRow, publicBaseUrl: string, interviewMode:
     title: job.title,
     code_prefix: job.code_prefix || "GEO",
     host_name: job.host_name || "招聘负责人",
-    host_title: job.host_title || "招聘团队负责人",
+    host_title: job.host_title || "JobAI 招聘团队负责人",
     brief_url: `${publicBaseUrl}/i/${job.id}/brief.md`,
     page_url: `${publicBaseUrl}/${job.id}`,
     interview_mode: interviewMode,
@@ -51,15 +51,15 @@ function applyInterviewModeSsr(html: string, interviewMode: "open" | "resume_fir
   );
   out = out.replace(
     /<span id="claimModeBannerText"><\/span>/,
-    () => `<span id="claimModeBannerText">简历邀约模式：仅已由 HR 上传简历建档的候选人可凭姓名和手机号验证获取面试码</span>`,
+    () => `<span id="claimModeBannerText">简历邀约模式：凭已建档简历的姓名与手机号验证领码</span>`,
   );
   out = out.replace(
     /<h3 class="claim-panel-title" id="claimPanelTitle">[^<]*<\/h3>/,
-    () => `<h3 class="claim-panel-title" id="claimPanelTitle">第 1 步：验证身份并获取专属面试码</h3>`,
+    () => `<h3 class="claim-panel-title" id="claimPanelTitle">验证身份并获取面试码</h3>`,
   );
   out = out.replace(
     /<p class="claim-panel-desc" id="claimPanelDesc">[^<]*<\/p>/,
-    () => `<p class="claim-panel-desc" id="claimPanelDesc">请输入你简历上的真实姓名和 11 位手机号，系统核验通过后将立即发放专属面试码与定制指令。</p>`,
+    () => `<p class="claim-panel-desc" id="claimPanelDesc">输入简历上的姓名和 11 位手机号，验证通过即可获取面试码与指令。</p>`,
   );
   out = out.replace(
     /<strong id="wbStep1Title">[^<]*<\/strong>/,
@@ -67,7 +67,7 @@ function applyInterviewModeSsr(html: string, interviewMode: "open" | "resume_fir
   );
   out = out.replace(
     /<span id="wbStep1Sub">[^<]*<\/span>/,
-    () => `<span id="wbStep1Sub">核验简历姓名与手机号</span>`,
+    () => `<span id="wbStep1Sub">核验姓名与手机号</span>`,
   );
   out = out.replace(
     /<button class="c-btn c-btn-primary" id="claimBtn" type="submit">[^<]*<\/button>/,
@@ -84,7 +84,9 @@ export function renderTemplateHtmlForJob(
   interviewMode: "open" | "resume_first" = "open",
 ): string {
   const base = publicBaseUrl.replace(/\/+$/, "");
-  let html = baseTemplateHtml.replaceAll(CANONICAL_HOST, base);
+  let html = baseTemplateHtml
+    .replaceAll(CANONICAL_HOST, base)
+    .replaceAll("https://jobai.example.com", base);
 
   const bootstrap = buildBootstrapScript(job, base, interviewMode);
 
@@ -260,8 +262,8 @@ export function renderTemplateHtmlForJob(
 
   // 5. How section heading
   html = html.replace(
-    /<h2 class="sec-title" id="howHeading">[\s\S]*?<\/h2>[\s\S]*?<\/div>\s*<p class="sec-sub">[\s\S]*?<\/p>/,
-    () => `<h2 class="sec-title" id="howHeading">${escHtml(cfg.how_title)}</h2>\n        </div>\n        <p class="sec-sub">${escHtml(cfg.how_sub)}</p>`,
+    /<h2 class="sec-title" id="howHeading">[\s\S]*?<\/h2>(?:[\s\S]*?<\/div>\s*<p class="sec-sub">[\s\S]*?<\/p>)?/,
+    () => `<h2 class="sec-title" id="howHeading">${escHtml(cfg.how_title)}</h2>`,
   );
 
   // 6. Role details section
@@ -288,19 +290,18 @@ export function renderTemplateHtmlForJob(
           <div class="sec-kicker" lang="en">${escHtml(cfg.role_kicker)}</div>
           <h2 class="sec-title" id="roleHeading">${escHtml(cfg.role_title)}</h2>
         </div>
-        <p class="sec-sub">${escHtml(cfg.role_sub)}</p>
       </div>
 
       <div class="role-grid">
         <div class="role-col">
-          <h3>你会负责的工作</h3>
+          <h3>工作内容</h3>
           <ol class="spec-list">
 ${respHtml}
           </ol>
         </div>
 
         <div class="role-col">
-          <h3>我希望你具备</h3>
+          <h3>期待你具备</h3>
           <ol class="spec-list">
 ${qualHtml}
           </ol>
@@ -324,8 +325,8 @@ ${qualHtml}
   html = html.replace(/<pre class="preview-code">[\s\S]*?<\/pre>/, () => previewCodeHtml);
   html = html.replace(/<span id="codeValue">[^<]*<\/span>/, () => `<span id="codeValue">${escHtml(placeholderCode)}</span>`);
   html = html.replace(
-    /<p>非常感谢你的时间。我会在 3 个工作日内亲自看完你的回答和作品，并通过你留下的联系方式回复你。招聘负责人<\/p>/,
-    () => `<p>非常感谢你的时间。我会在 3 个工作日内亲自看完你的回答和作品，并通过你留下的联系方式回复你。${escHtml(hostName)}</p>`,
+    /<p id="submittedDesc">[^<]*<\/p>/,
+    () => `<p id="submittedDesc">感谢参与，我会在 3 个工作日内亲自查看并联系你。——${escHtml(hostName)}</p>`,
   );
   html = html.replaceAll("/i/geo-ops/brief.md", `/i/${escHtml(job.id)}/brief.md`);
 
@@ -346,7 +347,7 @@ ${qualHtml}
       <div class="sec-head">
         <div>
           <div class="sec-kicker" lang="en">FAQ</div>
-          <h2 class="sec-title" id="faqHeading">候选人最常问的 ${cfg.faqs.length} 个问题</h2>
+          <h2 class="sec-title" id="faqHeading">常见问题</h2>
         </div>
       </div>
 
@@ -377,7 +378,9 @@ export function renderJobPublicHtml(
 ): string {
   const base = publicBaseUrl.replace(/\/+$/, "");
   if (job.page_mode === "custom_html" && job.custom_page_html && job.custom_page_html.trim()) {
-    let custom = job.custom_page_html.replaceAll(CANONICAL_HOST, base);
+    let custom = job.custom_page_html
+      .replaceAll(CANONICAL_HOST, base)
+      .replaceAll("https://jobai.example.com", base);
     const bootstrap = buildBootstrapScript(job, base, interviewMode);
     if (!custom.includes("window.__HIRE_JOB__")) {
       if (custom.includes("</head>")) {

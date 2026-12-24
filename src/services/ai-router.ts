@@ -1,8 +1,24 @@
 import type { Config } from "../config.js";
 import type { Db } from "../db/pool.js";
-import { DEEPSEEK_FORMAT_NOTE } from "../llm/deepseek.js";
-import { buildSystemPrompt, buildUserPrompt } from "../llm/prompt.js";
-import { parseScoreOutput, ScoringError, type ScoreRequest, type ScoreResult, type Scorer } from "../llm/scorer.js";
+import { BAR_RAISER_FORMAT_NOTE, DEEPSEEK_FORMAT_NOTE } from "../llm/deepseek.js";
+import {
+  buildBarRaiserSystemPrompt,
+  buildBarRaiserUserPrompt,
+  buildSystemPrompt,
+  buildUserPrompt,
+  generateDataBoundaryTag,
+} from "../llm/prompt.js";
+import {
+  parseBarRaiserAuditOutput,
+  parseScoreOutput,
+  ScoringError,
+  shouldTriggerBarRaiser,
+  type ScoreRequest,
+  type ScoreResult,
+  type Scorer,
+} from "../llm/scorer.js";
+import { applyBarRaiserAudit, type AuditReportRecord, type BarRaiserAuditOutput } from "../contracts/score-output.js";
+import { computeScore } from "../scoring/compute.js";
 import { decrypt } from "./crypto.js";
 import type { FetchFn } from "./feishu.js";
 
@@ -92,6 +108,7 @@ export interface FailoverMiss {
   routing: AiRoutingConfig;
   attempts: AiAttemptSummary[];
   errorMessage: string;
+  retryable?: boolean;
 }
 
 export type FailoverOutcome = FailoverSuccess | FailoverMiss;
@@ -480,6 +497,8 @@ export async function runJsonWithFailover(
     input: JsonCompletionInput;
     targetRef?: string;
     fetchFn?: FetchFn;
+    /** 跨模型审计优先策略：若有其他健康线路，优先选择非该 tokenId 的线路（实现跨家族 Bar Raiser 互审） */
+    preferExcludeTokenId?: number;
   },
 ): Promise<FailoverOutcome> {
   const routing = await getAiRoutingConfig(db);
@@ -510,7 +529,12 @@ export async function runJsonWithFailover(
   const nowMs = Date.now();
   const healthy = rows.filter((r) => !r.cooldown_until || Date.parse(String(r.cooldown_until)) <= nowMs);
   const cooling = rows.filter((r) => r.cooldown_until && Date.parse(String(r.cooldown_until)) > nowMs);
-  const ordered = [...healthy, ...cooling];
+  let ordered = [...healthy, ...cooling];
+  if (opts.preferExcludeTokenId != null && healthy.length > 1) {
+    const others = healthy.filter((r) => Number(r.id) !== opts.preferExcludeTokenId);
+    const excluded = healthy.filter((r) => Number(r.id) === opts.preferExcludeTokenId);
+    ordered = [...others, ...excluded, ...cooling];
+  }
   const candidates = routing.failover_enabled ? ordered : ordered.slice(0, 1);
 
   const attempts: AiAttemptSummary[] = [];
@@ -546,6 +570,11 @@ export async function runJsonWithFailover(
     }
 
     try {
+      const configuredTimeoutMs = Number(tok.timeout_seconds || 180) * 1000;
+      const effectiveTimeoutMs =
+        opts.scene === "resume_parse" && tok.thinking_enabled
+          ? Math.max(configuredTimeoutMs, 180_000)
+          : configuredTimeoutMs;
       const result = await invokeProviderCompletion(
         {
           provider: tok.provider,
@@ -554,7 +583,7 @@ export async function runJsonWithFailover(
           model: tok.model,
           thinking_enabled: tok.thinking_enabled,
           reasoning_effort: tok.reasoning_effort,
-          timeoutMs: Number(tok.timeout_seconds || 120) * 1000,
+          timeoutMs: effectiveTimeoutMs,
         },
         opts.input,
         opts.fetchFn,
@@ -668,12 +697,16 @@ export async function runJsonWithFailover(
   }
 
   const summary = attempts.map((a) => `${a.token_name}(${a.model}): ${a.error}`).join("；");
+  const allNonRetryableAuth =
+    attempts.length > 0 &&
+    attempts.every((a) => /HTTP (?:401|402|403)\b|API Key 无效|余额不足|解密失败/.test(a.error || ""));
   return {
     ok: false,
     reason: "all_failed",
     routing,
     attempts,
     errorMessage: `所有可用 AI 模型均调用失败：${summary}`,
+    retryable: !allNonRetryableAuth,
   };
 }
 
@@ -780,7 +813,7 @@ export async function testAiToken(
   }
 }
 
-/** 统一初面评分器：优先按后台 Token 管理优先级智能切换调用，无配置或允许回退时兜底使用环境变量评分器 */
+/** 统一初面评分器（v2.1）：Pass 1 原子结构化主评 + Pass 2 Bar Raiser 批判性审计（优先跨模型，失败优雅降级） */
 export class RouterScorer implements Scorer {
   constructor(
     private readonly db: Db,
@@ -790,29 +823,132 @@ export class RouterScorer implements Scorer {
   ) {}
 
   async score(req: ScoreRequest): Promise<ScoreResult> {
-    const userPrompt = buildUserPrompt(req.submission, req.track, req.injectionHits, req.jobContext);
-    let parsedOutput: ReturnType<typeof parseScoreOutput> | null = null;
+    const boundary = generateDataBoundaryTag();
+    const userPrompt = buildUserPrompt(
+      req.submission,
+      req.track,
+      req.injectionHits,
+      req.jobContext,
+      req.resumeContext,
+      req.workSnapshots,
+      req.signals,
+      boundary,
+    );
+    const parsedOutputRef: { value: ReturnType<typeof parseScoreOutput> | null } = { value: null };
 
     const outcome = await runJsonWithFailover(this.db, this.config, {
       scene: "scoring",
       targetRef: `code:${req.submission.code}`,
       fetchFn: this.fetchFn,
       input: {
-        systemPrompt: buildSystemPrompt(req.jobContext) + DEEPSEEK_FORMAT_NOTE,
+        systemPrompt: buildSystemPrompt(req.jobContext, boundary) + DEEPSEEK_FORMAT_NOTE,
         userPrompt,
-        maxTokens: 8192,
+        maxTokens: 16384,
         validate: (content) => {
-          const fenced = content.match(/\{[\s\S]*\}/);
-          parsedOutput = parseScoreOutput(fenced ? fenced[0] : content);
+          parsedOutputRef.value = parseScoreOutput(content);
         },
       },
     });
 
     if (outcome.ok) {
-      if (!parsedOutput) throw new ScoringError("评分模型返回为空");
+      const pass1Output = parsedOutputRef.value;
+      if (!pass1Output) throw new ScoringError("评分模型返回为空");
+      const modelLabel = outcome.failoverUsed ? `${outcome.model} (自动切换)` : outcome.model;
+      const pass1Computed = computeScore(pass1Output, pass1Output.ops_track_confirmed, {
+        signals: req.signals,
+        jobRubricConfig: req.jobContext?.rubricConfig,
+      });
+
+      if (
+        req.enableBarRaiser !== false &&
+        shouldTriggerBarRaiser(pass1Computed.total, pass1Output.flags, req.signals, req.forceAudit)
+      ) {
+        const parsedAuditRef: { value: BarRaiserAuditOutput | null } = { value: null };
+        try {
+          const auditOutcome = await runJsonWithFailover(this.db, this.config, {
+            scene: "scoring",
+            targetRef: `audit:${req.submission.code}`,
+            fetchFn: this.fetchFn,
+            preferExcludeTokenId: outcome.tokenId,
+            input: {
+              systemPrompt: buildBarRaiserSystemPrompt(req.jobContext, boundary) + BAR_RAISER_FORMAT_NOTE,
+              userPrompt: buildBarRaiserUserPrompt({ pass1UserPrompt: userPrompt, pass1Output, pass1Computed }),
+              maxTokens: 8192,
+              validate: (content) => {
+                parsedAuditRef.value = parseBarRaiserAuditOutput(content);
+              },
+            },
+          });
+
+          const parsedAudit = parsedAuditRef.value;
+          if (auditOutcome.ok && parsedAudit) {
+            const merged = applyBarRaiserAudit(pass1Output, parsedAudit);
+            const finalComputed = computeScore(merged.output, merged.output.ops_track_confirmed, {
+              signals: req.signals,
+              jobRubricConfig: req.jobContext?.rubricConfig,
+            });
+            const auditReport: AuditReportRecord = {
+              status: merged.applied.length > 0 || merged.addedFlags.length > 0 ? "applied" : "clean",
+              auditor_model: auditOutcome.model,
+              cross_model: auditOutcome.tokenId !== outcome.tokenId,
+              pass1_total: pass1Computed.total,
+              final_total: finalComputed.total,
+              delta: finalComputed.total - pass1Computed.total,
+              adjustments_applied: merged.applied,
+              added_flags: merged.addedFlags,
+              injection_detected: parsedAudit.injection_detected,
+              audit_summary: parsedAudit.audit_summary || "Bar Raiser 批判性复核完成",
+            };
+            return { output: merged.output, model: modelLabel, auditReport };
+          }
+
+          return {
+            output: pass1Output,
+            model: modelLabel,
+            auditReport: {
+              status: "skipped",
+              pass1_total: pass1Computed.total,
+              final_total: pass1Computed.total,
+              delta: 0,
+              adjustments_applied: [],
+              added_flags: [],
+              injection_detected: false,
+              audit_summary: "Bar Raiser 审计暂不可用，已优雅降级保留 Pass 1 结果",
+              skip_reason: auditOutcome.ok ? "审计解析为空" : auditOutcome.errorMessage,
+            },
+          };
+        } catch (err) {
+          return {
+            output: pass1Output,
+            model: modelLabel,
+            auditReport: {
+              status: "skipped",
+              pass1_total: pass1Computed.total,
+              final_total: pass1Computed.total,
+              delta: 0,
+              adjustments_applied: [],
+              added_flags: [],
+              injection_detected: false,
+              audit_summary: "Bar Raiser 审计异常，已优雅降级保留 Pass 1 结果",
+              skip_reason: err instanceof Error ? err.message : String(err),
+            },
+          };
+        }
+      }
+
       return {
-        output: parsedOutput,
-        model: outcome.failoverUsed ? `${outcome.model} (自动切换)` : outcome.model,
+        output: pass1Output,
+        model: modelLabel,
+        auditReport: {
+          status: "not_triggered",
+          pass1_total: pass1Computed.total,
+          final_total: pass1Computed.total,
+          delta: 0,
+          adjustments_applied: [],
+          added_flags: [],
+          injection_detected: false,
+          audit_summary: "未达 Bar Raiser 审计触发阈值",
+        },
       };
     }
 

@@ -168,7 +168,7 @@ function parseBool(v) {
 // ==================== 帮助文档 ====================
 
 function showHelp() {
-  console.log(`JobAI 招聘 Agent CLI（hire）— 永久授权全量管理 + 代码与页面迭代
+  console.log(`JobAI 招聘 Agent CLI（jobai）— 永久授权全量管理 + 代码与页面迭代
 
 用法：
   npm run cli -- <模块> <子命令> [参数] [--json]
@@ -187,10 +187,11 @@ function showHelp() {
 2. 招聘核心与候选人管理（与超级管理员同等权限）
   health                                                        检查服务健康与线上发布版本
   stats                                                         查看核心招聘统计与趋势
-  candidates list [--status all|new|invite|hold|reject|hired] [--agent ...] [--track ...] [--rec ...] [--sort ...] [-q ...]
+  candidates list [--status all|pending_agent|agent_done|first_pending|first_done|second_round|hired|rejected|in_interview] [--rejected-stage resume|agent_done|first_pending|first_done|second_round] [--agent ...] [--track ...] [--rec ...] [--sort ...] [-q ...]
   candidates get <id>                                           查看候选人完整详情、维度评分与问答
-  candidates review <id> [--status ...] [--notes "..."] [--education "..."]   更新候选人进度、备注与学历
+  candidates review <id> [--status ...] [--rejected-stage ...] [--restore] [--notes "..."] [--education "..."]   更新候选人漏斗阶段、Pass 归因、备注与学历
   candidates rescore <id>                                       触发重新 AI 评分
+  candidates backfill-age [--force]                             批量识别并计算回填所有候选人年龄
   candidates attachments <id>                                   查看候选人简历附件列表
   candidates attach <id> <filePath>                             上传候选人简历附件（PDF/Word/MD/图片）
   candidates detach <id> <attId>                                删除候选人简历附件
@@ -483,6 +484,7 @@ async function handleCandidates(sub, args, flags) {
   if (sub === "list") {
     const params = new URLSearchParams();
     if (flags.status) params.set("status", String(flags.status));
+    if (flags["rejected-stage"]) params.set("rejected_stage", String(flags["rejected-stage"]));
     if (flags.agent) params.set("agent", String(flags.agent));
     if (flags.track) params.set("track", String(flags.track));
     if (flags.rec) params.set("recommendation", String(flags.rec));
@@ -492,7 +494,10 @@ async function handleCandidates(sub, args, flags) {
     out(
       data,
       (data.items || [])
-        .map((c) => `#${c.id} ${c.name} (${c.code}) | 学历:${c.education || "-"} | Agent:${c.client || "-"} | 分:${c.total ?? "-"} (${c.recommendation || "-"}) | 进度:${c.review_status} | 附件:${c.attachment_count}`)
+        .map((c) => {
+          const stText = c.review_status === "rejected" && c.rejected_stage ? `rejected(${c.rejected_stage})` : c.review_status;
+          return `#${c.id} ${c.name} (${c.code}) | 学历:${c.education || "-"} | Agent:${c.client || "-"} | 分:${c.total ?? "-"} (${c.recommendation || "-"}) | 进度:${stText} | 附件:${c.attachment_count}`;
+        })
         .join("\n") || "暂无候选人",
     );
     return;
@@ -501,7 +506,8 @@ async function handleCandidates(sub, args, flags) {
     const id = args[0];
     if (!id) fail("请提供候选人 ID");
     const data = await apiRequest(conn, `/api/admin/candidates/${id}`);
-    out(data, `#${data.id} ${data.name} (${data.code}) · 学历 ${data.education || "未填写"} · 总分 ${data.total ?? "-"} · ${data.recommendation || "-"} · 状态 ${data.review_status}`);
+    const stText = data.review_status === "rejected" && data.rejected_stage ? `rejected(${data.rejected_stage})` : data.review_status;
+    out(data, `#${data.id} ${data.name} (${data.code}) · 学历 ${data.education || "未填写"} · 总分 ${data.total ?? "-"} · ${data.recommendation || "-"} · 状态 ${stText}`);
     return;
   }
   if (sub === "review") {
@@ -509,9 +515,11 @@ async function handleCandidates(sub, args, flags) {
     if (!id) fail("请提供候选人 ID");
     const body = {};
     if (flags.status) body.status = String(flags.status);
+    if (flags["rejected-stage"]) body.rejected_stage = String(flags["rejected-stage"]);
+    if (flags.restore) body.restore = true;
     if (flags.notes !== undefined) body.notes = String(flags.notes);
     if (flags.education !== undefined) body.education = String(flags.education);
-    if (!Object.keys(body).length) fail("请提供 --status、--notes 或 --education");
+    if (!Object.keys(body).length) fail("请提供 --status、--restore、--notes 或 --education");
     const data = await apiRequest(conn, `/api/admin/candidates/${id}`, { method: "PATCH", body });
     out(data, `已更新候选人 #${id}`);
     return;
@@ -521,6 +529,18 @@ async function handleCandidates(sub, args, flags) {
     if (!id) fail("请提供候选人 ID");
     const data = await apiRequest(conn, `/api/admin/candidates/${id}/rescore`, { method: "POST" });
     out(data, `已触发候选人 #${id} 重新评分`);
+    return;
+  }
+  if (sub === "backfill-age") {
+    const qs = flags.force ? "?force=1" : "";
+    const data = await apiRequest(conn, `/api/admin/candidates/backfill-age${qs}`, { method: "POST", timeoutMs: 120_000 });
+    out(
+      data,
+      `已扫描 ${data.scanned ?? 0} 位候选人，更新年龄 ${data.updated ?? 0} 位` +
+        (Array.isArray(data.items) && data.items.length
+          ? "\n" + data.items.map((x) => `  #${x.id} ${x.name}: ${x.age}岁 (${x.source})`).join("\n")
+          : ""),
+    );
     return;
   }
   if (sub === "attachments") {
@@ -555,13 +575,17 @@ async function handleCandidates(sub, args, flags) {
     if (!id || !flags.title || !flags.start || !flags.end) {
       fail("用法：candidates schedule <id> --title <主题> --start <ISO时间> --end <ISO时间> [--interviewer ...] [--open-id ...] [--location ...] [--bot-id <n>] [--notes ...]");
     }
+    const loc = String(flags.location || "线下");
+    const offline = !/飞书|腾讯|视频|线上|zoom|teams|电话|语音|meeting/i.test(loc);
+    const interviewerName = String(flags.interviewer || (offline ? "管理员" : ""));
+    const openId = flags["open-id"] !== undefined ? String(flags["open-id"]) : "";
     const body = {
       title: String(flags.title),
       start_at: String(flags.start),
       end_at: String(flags.end),
-      interviewer_name: String(flags.interviewer || ""),
-      interviewer_open_id: String(flags["open-id"] || ""),
-      location: String(flags.location || "飞书视频会议"),
+      interviewer_name: interviewerName,
+      interviewer_open_id: openId,
+      location: loc,
       notes: String(flags.notes || ""),
       ...(flags["bot-id"] ? { bot_id: Number(flags["bot-id"]) } : {}),
     };

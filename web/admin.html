@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>招聘管理后台 · JobAI</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f62fe'/%3E%3Cpath d='M16 7 7 11.5 16 16l9-4.5L16 7zm-9 9.5L16 21l9-4.5m-18 4L16 25l9-4.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/assets/base.css">
@@ -36,11 +36,6 @@
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         <span>人才列表</span>
         <span class="nav-count" id="navTotal">0</span>
-      </button>
-      <button class="nav-item" type="button" data-nav="priority" id="navPriority">
-        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-        <span>优先约面</span>
-        <span class="nav-count" id="navPriorityCount">0</span>
       </button>
       <button class="nav-item" type="button" data-nav="needs_review" id="navReview">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
@@ -128,6 +123,10 @@
           <button class="menu-btn" id="navOpen" type="button" aria-label="打开导航">
             <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
           </button>
+          <button class="toolbar-back-btn hide" id="toolbarBackBtn" type="button" aria-label="返回人才列表">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+            <span>返回列表</span>
+          </button>
           <div class="page-title-wrap">
             <h1 id="pageTitle">人才列表</h1>
           </div>
@@ -162,8 +161,8 @@
             <div class="ph-metric-sub" id="kpiAvgSub"><span class="skel skel-sub"></span></div>
           </article>
           <article class="ph-metric">
-            <div class="ph-metric-top"><span class="ph-metric-label">优先约面</span></div>
-            <div class="ph-metric-value-row"><strong class="c-green" id="kpiPriority"><span class="skel skel-kpi"></span></strong><span class="ph-metric-unit" id="kpiPriorityRate"><span class="skel skel-pill"></span></span></div>
+            <div class="ph-metric-top"><span class="ph-metric-label">面试推进中</span></div>
+            <div class="ph-metric-value-row"><strong class="c-green" id="kpiInterviewing"><span class="skel skel-kpi"></span></strong><span class="ph-metric-unit" id="kpiInterviewingUnit"><span class="skel skel-pill"></span></span></div>
             <div class="ph-metric-sub" id="kpiInviteSub"><span class="skel skel-sub"></span></div>
           </article>
           <article class="ph-metric">
@@ -179,7 +178,7 @@
           <div class="ph-panel-head">
             <div class="ph-panel-title">
               <h2>候选人列表 <span class="ph-count" id="listCount">0</span> <button type="button" class="mode-chip" id="listModeBadge" title="点击前往系统设置切换面试模式">开放式面试</button></h2>
-              <p>展示候选人姓名、学历与经验、回答 Agent、综合与三维评分、简历附件与招聘进度</p>
+              <p>展示候选人编号、姓名、学历与经验、年龄、回答 Agent、综合与三维评分、简历附件与招聘进度</p>
             </div>
             <div class="list-head-actions">
               <button class="btn btn-sm hide" id="resetFiltersBtn" type="button">重置筛选</button>
@@ -195,20 +194,38 @@
           </div>
 
           <div class="filter-section">
-            <div class="status-tabs" id="statusTabs">
+            <div class="status-tabs" id="statusTabs" role="tablist" aria-label="招聘漏斗筛选">
               <button type="button" class="status-tab on" data-status="all">全部 <em id="cntAll">0</em></button>
-              <button type="button" class="status-tab" data-status="pending_interview">待面试 <em id="cntPendingInterview">0</em></button>
-              <button type="button" class="status-tab" data-status="new">新提交 <em id="cntNew">0</em></button>
-              <button type="button" class="status-tab" data-status="invite">已约面 <em id="cntInvite">0</em></button>
-              <button type="button" class="status-tab" data-status="hold">待定 <em id="cntHold">0</em></button>
-              <button type="button" class="status-tab" data-status="reject">暂不推进 <em id="cntReject">0</em></button>
-              <button type="button" class="status-tab" data-status="hired">已录用 <em id="cntHired">0</em></button>
+              <span class="status-tab-sep" aria-hidden="true"></span>
+              <button type="button" class="status-tab" data-status="pending_agent">待Agent面 <em id="cntPendingAgent">0</em></button>
+              <span class="status-tab-arrow" aria-hidden="true">›</span>
+              <button type="button" class="status-tab" data-status="agent_done">已Agent面 <em id="cntAgentDone">0</em></button>
+              <span class="status-tab-arrow" aria-hidden="true">›</span>
+              <button type="button" class="status-tab" data-status="first_pending">待初试 <em id="cntFirstPending">0</em></button>
+              <span class="status-tab-arrow" aria-hidden="true">›</span>
+              <button type="button" class="status-tab" data-status="first_done">已初试 <em id="cntFirstDone">0</em></button>
+              <span class="status-tab-arrow" aria-hidden="true">›</span>
+              <button type="button" class="status-tab" data-status="second_round">复试中 <em id="cntSecondRound">0</em></button>
+              <span class="status-tab-arrow" aria-hidden="true">›</span>
+              <button type="button" class="status-tab status-tab-hired" data-status="hired">已录用 <em id="cntHired">0</em></button>
+              <span class="status-tab-sep" aria-hidden="true"></span>
+              <button type="button" class="status-tab status-tab-reject" data-status="rejected">暂不推进 <em id="cntRejected">0</em></button>
+            </div>
+
+            <div class="reject-stage-bar hide" id="rejectStageBar" aria-label="按淘汰环节筛选">
+              <span class="reject-stage-label">淘汰环节</span>
+              <button type="button" class="reject-stage-pill on" data-reject-stage="all">全部 <em id="cntRejAll">0</em></button>
+              <button type="button" class="reject-stage-pill" data-reject-stage="resume">简历Pass <em id="cntRejResume">0</em></button>
+              <button type="button" class="reject-stage-pill" data-reject-stage="agent_done">Agent面Pass <em id="cntRejAgent">0</em></button>
+              <button type="button" class="reject-stage-pill" data-reject-stage="first_pending">初试前Pass <em id="cntRejFirstPending">0</em></button>
+              <button type="button" class="reject-stage-pill" data-reject-stage="first_done">初试Pass <em id="cntRejFirstDone">0</em></button>
+              <button type="button" class="reject-stage-pill" data-reject-stage="second_round">复试Pass <em id="cntRejSecond">0</em></button>
             </div>
 
             <div class="filter-controls">
               <div class="search-wrap">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input class="input" id="searchInput" type="search" placeholder="搜索姓名、面试码、学历、工作年限或简历文件名…">
+                <input class="input" id="searchInput" type="search" placeholder="搜索 ID、姓名、面试码、学历、工作年限或简历文件名…">
               </div>
 
               <select id="agentFilter" class="filter-select" aria-label="按回答 Agent 筛选">
@@ -231,20 +248,37 @@
               </select>
 
               <select id="sortSelect" class="filter-select" aria-label="排序方式">
-                <option value="score_desc">按总分从高到低</option>
+                <option value="score_desc">按初面分从高到低</option>
+                <option value="composite_desc">按综合指数（融合简历）</option>
                 <option value="newest">按最新提交时间</option>
                 <option value="ai_desc">按 AI 能力优先</option>
                 <option value="ops_desc">按运营能力优先</option>
               </select>
+              <button class="btn btn-sm btn-soft" id="openPairwiseBtn" type="button" title="从已评分候选人中选择 2–6 位执行位置交换两两对比排序">短名单对比</button>
             </div>
           </div>
 
-          <div class="table-wrap">
-            <table class="cand-table">
+          <div class="table-wrap cand-list-wrap">
+            <table class="cand-table cand-list-table">
+              <colgroup>
+                <col class="col-id">
+                <col class="col-who">
+                <col class="col-edu">
+                <col class="col-age">
+                <col class="col-agent">
+                <col class="col-score">
+                <col class="col-tri">
+                <col class="col-track">
+                <col class="col-att">
+                <col class="col-progress">
+                <col class="col-actions">
+              </colgroup>
               <thead>
                 <tr>
+                  <th class="th-id">ID</th>
                   <th>候选人</th>
                   <th>学历 / 经验</th>
+                  <th class="th-age">年龄</th>
                   <th>回答 Agent</th>
                   <th>综合评分</th>
                   <th>三维得分</th>
@@ -255,17 +289,20 @@
                 </tr>
               </thead>
               <tbody id="candRows" class="is-skeleton">
-                <tr class="skel-row"><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-70"></span><span class="skel skel-line-sm w-55"></span></div></div></td><td><span class="skel skel-pill"></span></td><td><span class="skel skel-pill w-80"></span><span class="skel skel-line-sm w-65"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-60"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-75"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
-                <tr class="skel-row"><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-60"></span><span class="skel skel-line-sm w-55"></span></div></div></td><td><span class="skel skel-pill"></span></td><td><span class="skel skel-pill w-75"></span><span class="skel skel-line-sm w-60"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-65"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-70"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
-                <tr class="skel-row"><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-75"></span><span class="skel skel-line-sm w-50"></span></div></div></td><td><span class="skel skel-pill"></span></td><td><span class="skel skel-pill w-80"></span><span class="skel skel-line-sm w-55"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-55"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-75"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
-                <tr class="skel-row"><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-65"></span><span class="skel skel-line-sm w-55"></span></div></div></td><td><span class="skel skel-pill"></span></td><td><span class="skel skel-pill w-70"></span><span class="skel skel-line-sm w-65"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-60"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-70"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
-                <tr class="skel-row"><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-55"></span><span class="skel skel-line-sm w-50"></span></div></div></td><td><span class="skel skel-pill"></span></td><td><span class="skel skel-pill w-80"></span><span class="skel skel-line-sm w-60"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-65"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-75"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
+                <tr class="skel-row"><td class="td-id"><span class="skel skel-id"></span></td><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-70"></span><span class="skel skel-line-sm w-55"></span></div></div></td><td><span class="skel skel-pill"></span></td><td class="td-age"><span class="skel skel-age"></span></td><td><span class="skel skel-pill w-80"></span><span class="skel skel-line-sm w-65"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-60"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-75"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
+                <tr class="skel-row"><td class="td-id"><span class="skel skel-id"></span></td><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-60"></span><span class="skel skel-line-sm w-55"></span></div></div></td><td><span class="skel skel-pill"></span></td><td class="td-age"><span class="skel skel-age"></span></td><td><span class="skel skel-pill w-75"></span><span class="skel skel-line-sm w-60"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-65"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-70"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
+                <tr class="skel-row"><td class="td-id"><span class="skel skel-id"></span></td><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-75"></span><span class="skel skel-line-sm w-50"></span></div></div></td><td><span class="skel skel-pill"></span></td><td class="td-age"><span class="skel skel-age"></span></td><td><span class="skel skel-pill w-80"></span><span class="skel skel-line-sm w-55"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-55"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-75"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
+                <tr class="skel-row"><td class="td-id"><span class="skel skel-id"></span></td><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-65"></span><span class="skel skel-line-sm w-55"></span></div></div></td><td><span class="skel skel-pill"></span></td><td class="td-age"><span class="skel skel-age"></span></td><td><span class="skel skel-pill w-70"></span><span class="skel skel-line-sm w-65"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-60"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-70"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
+                <tr class="skel-row"><td class="td-id"><span class="skel skel-id"></span></td><td><div class="who-cell"><span class="skel skel-avatar"></span><div class="who-info"><span class="skel skel-line w-55"></span><span class="skel skel-line-sm w-50"></span></div></div></td><td><span class="skel skel-pill"></span></td><td class="td-age"><span class="skel skel-age"></span></td><td><span class="skel skel-pill w-80"></span><span class="skel skel-line-sm w-60"></span></td><td><span class="skel skel-score"></span><span class="skel skel-pill"></span></td><td><div class="skel-bars"><span class="skel skel-bar"></span><span class="skel skel-bar"></span><span class="skel skel-bar"></span></div></td><td><span class="skel skel-line w-65"></span></td><td><span class="skel skel-btn"></span></td><td><span class="skel skel-pill"></span><span class="skel skel-line-sm w-75"></span></td><td><div class="row-actions"><span class="skel skel-act"></span><span class="skel skel-act"></span></div></td></tr>
               </tbody>
             </table>
           </div>
-          <div class="table-foot">
-            <span id="tableFootText">加载中…</span>
-            <span class="faint">点击候选人整行或「详情」进入完整详情页，点击「预览」在当前页居中宽屏弹窗速览</span>
+          <div class="table-foot" id="listTableFoot">
+            <div class="table-foot-meta">
+              <span id="tableFootText" class="table-foot-summary tabular">加载中…</span>
+              <span class="faint table-foot-hint">点击候选人整行或「详情」进入完整详情页，点击「预览」在当前页居中宽屏弹窗速览</span>
+            </div>
+            <nav class="list-pagination hide" id="listPagination" aria-label="候选人列表分页"></nav>
           </div>
         </section>
       </div>
@@ -320,8 +357,12 @@
             var pt = document.getElementById("pageTitle");
             if (pt) pt.textContent = title;
             var js = document.getElementById("jobSelect");
-            if (js && (view === "users" || view === "bots" || view === "cli" || view === "settings" || view === "tokens")) {
+            if (js && (view === "detail" || view === "users" || view === "bots" || view === "cli" || view === "settings" || view === "tokens")) {
               js.classList.add("hide");
+            }
+            var tbBack = document.getElementById("toolbarBackBtn");
+            if (tbBack) {
+              tbBack.classList.toggle("hide", view !== "detail");
             }
             var navAll = document.getElementById("navAll");
             if (navAll) navAll.classList.remove("on");
@@ -341,7 +382,7 @@
           var raw = sessionStorage.getItem("jobai_nav_counts_v1");
           if (raw) {
             var cached = JSON.parse(raw);
-            var ids = ["navTotal", "navPriorityCount", "navReviewCount", "navInviteCount", "navTokensCount", "navUsersCount", "navBotsCount", "navCliCount"];
+            var ids = ["navTotal", "navReviewCount", "navInviteCount", "navTokensCount", "navUsersCount", "navBotsCount", "navCliCount"];
             for (var j = 0; j < ids.length; j++) {
               var id = ids[j], node = document.getElementById(id);
               if (node && cached && cached[id] != null && cached[id] !== "") node.textContent = String(cached[id]);
@@ -450,7 +491,7 @@
       <div class="form-grid-2">
         <label class="form-field">
           <span>机器人名称 *</span>
-          <input class="input" id="bfName" type="text" placeholder="例如：招聘通知群机器人" required maxlength="60">
+          <input class="input" id="bfName" type="text" placeholder="例如：JobAI 招聘群机器人" required maxlength="60">
         </label>
         <label class="form-field">
           <span>每日日报推送时间（北京时间）</span>
@@ -532,7 +573,7 @@
       <input type="hidden" id="sfSessionId">
       <label class="form-field">
         <span>面试主题 *</span>
-        <input class="input" id="sfTitle" type="text" placeholder="例如：GEO 运营复试 - 林晓" required maxlength="120">
+        <input class="input" id="sfTitle" type="text" placeholder="例如：GEO 运营初试 - 林晓" required maxlength="120">
       </label>
       <div class="form-grid-2">
         <label class="form-field">
@@ -555,16 +596,16 @@
         </label>
         <label class="form-field">
           <span>面试官姓名</span>
-          <input class="input" id="sfInterviewer" type="text" placeholder="例如：招聘负责人" maxlength="60">
+          <input class="input" id="sfInterviewer" type="text" value="管理员" placeholder="默认：管理员" maxlength="60">
         </label>
         <label class="form-field">
           <span>面试官飞书 Open ID（可选）</span>
-          <input class="input" id="sfInterviewerOpenId" type="text" placeholder="ou_xxxx（自动发日程邀请）" maxlength="120">
+          <input class="input" id="sfInterviewerOpenId" type="text" value="" placeholder="ou_xxxxxxxx（可选，自动发日程邀请）" maxlength="120">
         </label>
       </div>
       <label class="form-field">
         <span>面试地点 / 方式</span>
-        <input class="input" id="sfLocation" type="text" value="飞书视频会议" maxlength="120">
+        <input class="input" id="sfLocation" type="text" value="线下" maxlength="120">
       </label>
       <label class="form-field">
         <span>日程备注（写入飞书日历说明）</span>
@@ -725,7 +766,7 @@
     <input type="file" id="intakeFileInput" class="hide" multiple accept=".pdf,.doc,.docx,.md,.txt,.png,.jpg,.jpeg,.webp">
     <div class="ru-modal-body" id="intakeModalBody"></div>
     <div class="ru-modal-foot">
-      <span class="ru-foot-tip">AI 自动提取 <b>姓名、手机号、学历、工作年限</b> 并同步更新候选人列表，识别后支持当场微调</span>
+      <span class="ru-foot-tip">AI 自动提取 <b>姓名、手机号、学历、学校、经验年限、年龄</b> 并完成多维度简历分析打分，自动同步至候选人详情页</span>
       <button class="btn btn-primary" id="intakeDoneBtn" type="button">完成</button>
     </div>
   </div>
@@ -780,12 +821,30 @@
   </div>
 </div>
 
+<!-- 短名单 Pairwise 相对排序对比弹窗 -->
+<div class="modal-backdrop hide" id="pairwiseModal" role="dialog" aria-modal="true" aria-labelledby="pairwiseTitle">
+  <div class="modal-card" style="max-width:780px">
+    <div class="modal-head">
+      <h3 id="pairwiseTitle">短名单 Pairwise 相对排序校准（Swap-Position Bradley-Terry）</h3>
+      <div class="modal-head-actions">
+        <button class="btn btn-sm" id="pairwiseClose" type="button">关闭</button>
+      </div>
+    </div>
+    <div class="modal-body" id="pairwiseBody" style="padding:18px;max-height:76vh;overflow:auto"></div>
+  </div>
+</div>
+
 <!-- 简历附件预览弹窗 -->
 <div class="modal-backdrop modal-backdrop-file hide" id="previewModal" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
   <div class="modal-card">
     <div class="modal-head">
       <h3 id="previewTitle">附件预览</h3>
-      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+      <div class="modal-head-actions">
+        <button class="btn btn-sm" id="previewFullscreen" type="button" aria-pressed="false" title="全屏查看简历">
+          <svg class="ic" id="previewFsIconExpand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          <svg class="ic hide" id="previewFsIconCompress" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          <span id="previewFsLabel">全屏</span>
+        </button>
         <a class="btn btn-sm" id="previewDownload" href="#" download>下载原文件</a>
         <button class="btn btn-sm" id="previewClose" type="button">关闭</button>
       </div>

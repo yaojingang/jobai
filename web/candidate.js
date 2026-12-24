@@ -176,8 +176,8 @@
     $("modeFull").setAttribute("aria-selected", isShort ? "false" : "true");
     $("modeFull").tabIndex = isShort ? -1 : 0;
     $("modeHint").textContent = isShort
-      ? "适合能读取网页的 AI（Claude、ChatGPT、Cursor、Claude Code、Codex、Kimi、元宝、OpenClaw）"
-      : "已内嵌全部面试规则，适合无法访问外部链接的客户端（豆包、DeepSeek 或离线环境）";
+      ? "适合可联网读取链接的 AI（ChatGPT、Claude、Cursor、Kimi 等）"
+      : "内嵌全部规则，适合无法打开外链的 AI（豆包、DeepSeek 等）";
 
     // Update paste submit URLs with candidate code
     const submitUrl = `/submit?code=${encodeURIComponent(state.code)}`;
@@ -269,23 +269,23 @@
     if (interviewMode === "resume_first") {
       if (banner) banner.hidden = false;
       if (bannerText) {
-        bannerText.textContent = "简历邀约模式：仅已由 HR 上传简历建档的候选人可凭姓名和手机号验证获取面试码";
+        bannerText.textContent = "简历邀约模式：凭已建档简历的姓名与手机号验证领码";
       }
-      if (title) title.textContent = "第 1 步：验证身份并获取专属面试码";
+      if (title) title.textContent = "验证身份并获取面试码";
       if (desc) {
-        desc.textContent = "请输入你简历上的真实姓名和 11 位手机号，系统核验通过后将立即发放专属面试码与定制指令。";
+        desc.textContent = "输入简历上的姓名和 11 位手机号，验证通过即可获取面试码与指令。";
       }
       if (step1Title) step1Title.textContent = "验证领码";
-      if (step1Sub) step1Sub.textContent = "核验简历姓名与手机号";
+      if (step1Sub) step1Sub.textContent = "核验姓名与手机号";
       if (submitBtn && !submitBtn.disabled) submitBtn.textContent = "验证并获取面试码";
     } else {
       if (banner) banner.hidden = true;
-      if (title) title.textContent = "第 1 步：领取你的专属面试码";
+      if (title) title.textContent = "领取专属面试码";
       if (desc) {
-        desc.textContent = "输入姓名和手机号即可生成专属面试码，领取后 7 天内随时都可以开始，无需立刻一口气聊完。";
+        desc.textContent = "填姓名和手机号即可领码，7 天内随时开始；聊完可顺手发简历给 AI 一并提交。";
       }
       if (step1Title) step1Title.textContent = "领取面试码";
-      if (step1Sub) step1Sub.textContent = "填写姓名与手机号";
+      if (step1Sub) step1Sub.textContent = "填姓名与手机号";
       if (submitBtn && !submitBtn.disabled) submitBtn.textContent = "领取专属面试码";
     }
   }
@@ -587,12 +587,47 @@
     });
   }
 
+  // ---------- Mobile Nav Drawer ----------
+  function initMobileMenu() {
+    const toggle = $("candNavToggle");
+    const menu = $("candMobileMenu");
+    if (!toggle || !menu) return;
+
+    function setOpen(open) {
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+      toggle.setAttribute("aria-label", open ? "收起页面菜单" : "展开页面菜单");
+      menu.hidden = !open;
+      toggle.classList.toggle("is-open", open);
+    }
+
+    toggle.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setOpen(menu.hidden);
+    });
+
+    menu.querySelectorAll("[data-mobile-nav-link]").forEach((a) => {
+      a.addEventListener("click", () => setOpen(false));
+    });
+
+    document.addEventListener("click", (e) => {
+      if (menu.hidden) return;
+      if (!menu.contains(e.target) && !toggle.contains(e.target)) {
+        setOpen(false);
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !menu.hidden) setOpen(false);
+    });
+  }
+
   // ---------- Boot ----------
   document.addEventListener("DOMContentLoaded", () => {
     const previewBriefHost = $("previewBriefUrl");
     if (previewBriefHost && location.origin && location.origin !== "null") {
       previewBriefHost.textContent = `${location.origin}/i/${JOB_ID}/brief.md`;
     }
+    initMobileMenu();
     initSimTabs();
     initClaimForm();
     initConsoleActions();

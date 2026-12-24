@@ -2,8 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>个人信息使用说明 · JobAI 招聘</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>个人信息使用说明 · JobAI招聘</title>
 <meta name="description" content="JobAI GEO 运营 AI 初面个人信息收集范围、本地隐私边界、加密保存方式与 180 天自动清理说明。">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#f5f7fa">
@@ -11,14 +11,21 @@
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f62fe'/%3E%3Cpath d='M16 7 7 11.5 16 16l9-4.5L16 7zm-9 9.5L16 21l9-4.5m-18 4L16 25l9-4.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/assets/base.css">
 <style>
-  main { max-width: 680px; margin: 0 auto; padding: 40px 20px 64px; }
+  main { max-width: 680px; margin: 0 auto; padding: 40px 20px calc(64px + env(safe-area-inset-bottom, 0px)); }
   article { padding: 32px; }
   h1 { font-size: 22px; margin-bottom: 20px; }
   h2 { font-size: 16px; margin: 22px 0 8px; }
-  p, li { color: #3b4250; }
+  p, li { color: #3b4250; line-height: 1.7; }
   ul { padding-left: 20px; margin: 0; display: grid; gap: 6px; }
   .back-link { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 16px; font-size: 13.5px; font-weight: 500; color: var(--muted); min-height: 36px; }
   .back-link:hover { color: var(--primary); text-decoration: none; }
+  @media (max-width: 640px) {
+    main { padding: 16px 14px calc(44px + env(safe-area-inset-bottom, 0px)); }
+    article { padding: 20px 18px; }
+    h1 { font-size: 19px; margin-bottom: 14px; }
+    h2 { font-size: 15px; margin: 18px 0 6px; }
+    p, li { font-size: 14px; }
+  }
 </style>
 </head>
 <body>
@@ -31,12 +38,13 @@
     <h2>我们收集什么</h2>
     <ul>
       <li>领取面试码时填写的姓名和手机号</li>
-      <li>你确认提交的面试记录：背景摘要、10 个问答、补充的作品链接和留言</li>
+      <li>你确认提交的面试记录：背景摘要、10 个问答、可选的完整对话记录、补充的作品链接和留言</li>
+      <li>在开放式面试中，你主动发送并经你确认随面试记录一并提交的个人简历或自我介绍文档（用于自动提取学历、履历并生成多维评估）</li>
       <li>提交时使用的 AI 工作台名称、答题时间等技术信息</li>
     </ul>
 
     <h2>我们不收集什么</h2>
-    <p>你的 AI 工作台里的原始记忆、对话历史、项目文件只在你本地用来出题，不会上传。提交格式也不接受这些内容。</p>
+    <p>你的 AI 工作台里的原始记忆、历史对话、密钥或其他未由你主动确认的项目文件只在你本地用来出题，绝不会擅自上传。</p>
 
     <h2>如何使用</h2>
     <ul>

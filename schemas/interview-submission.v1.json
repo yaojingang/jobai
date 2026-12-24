@@ -95,6 +95,34 @@
         "questions_for_host": { "type": "string", "maxLength": 1000 }
       }
     },
+    "resume": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["provided", "skipped", "already_on_file"] },
+        "source": { "enum": ["uploaded_attachment", "file_extracted", "chat_text"] },
+        "filename": { "type": "string", "maxLength": 180 },
+        "mime_type": { "type": "string", "maxLength": 120 },
+        "content": { "type": "string", "maxLength": 50000 },
+        "attachment_id": { "type": "integer", "minimum": 1 },
+        "char_count": { "type": "integer", "minimum": 0 },
+        "note": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "transcript": {
+      "type": "array",
+      "maxItems": 120,
+      "items": {
+        "type": "object",
+        "required": ["role", "content"],
+        "additionalProperties": false,
+        "properties": {
+          "role": { "enum": ["assistant", "user"] },
+          "content": { "type": "string", "maxLength": 6000 },
+          "timestamp": { "type": "string", "maxLength": 64 }
+        }
+      }
+    },
     "started_at": { "type": "string" },
     "ended_at": { "type": "string" },
     "confirmed_by_candidate": { "const": true }

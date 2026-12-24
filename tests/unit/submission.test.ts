@@ -64,7 +64,10 @@ describe("signals", () => {
 
   it("粘贴、nonce 不一致、答题过快都会被标记", () => {
     const sub = makeSubmission("GEO-ABC234", { nonce: "other" });
-    sub.qa = sub.qa.map((q) => ({ ...q, answered_at: new Date(Date.parse(q.asked_at!) + 5000).toISOString() }));
+    sub.qa = sub.qa.map((q, idx) => ({
+      ...q,
+      answered_at: new Date(Date.parse(q.asked_at!) + (6 + (idx % 6)) * 1000).toISOString(),
+    }));
     const s = computeSignals(sub, "paste", timing);
     expect(signalFlags(s)).toEqual(["paste", "nonce_mismatch", "fast_answers"]);
   });

@@ -217,7 +217,7 @@ describe("后台", () => {
     const list = (await (await app.request("/api/admin/candidates", { headers })).json()) as { items: { id: number; total: number; review_status: string }[] };
     expect(list.items).toHaveLength(1);
     const id = list.items[0]!.id;
-    expect(list.items[0]!.review_status).toBe("new");
+    expect(list.items[0]!.review_status).toBe("agent_done");
 
     const detail = (await (await app.request(`/api/admin/candidates/${id}`, { headers })).json()) as {
       contact: string;
@@ -345,7 +345,7 @@ describe("后台", () => {
         name: "张敏",
         role: "hr",
         title: "HRBP",
-        email: "hr@example.com",
+        email: "zhangmin@example.com",
         password: "hrpassword123",
       }),
     });
@@ -435,7 +435,7 @@ describe("后台", () => {
       throw new Error(`unexpected fetch: ${u}`);
     }) as typeof fetch;
 
-    const localApp = buildApp(db, config, fakeFetch).app;
+    const localApp = buildApp(db, { ...config, DEFAULT_INTERVIEWER_OPEN_ID: "ou_test_offline_admin" }, fakeFetch).app;
     const loginRes = await localApp.request("/api/admin/login", json({ password: "letmein" }));
     const headers = { cookie: cookieFrom(loginRes) };
 
@@ -551,6 +551,32 @@ describe("后台", () => {
     expect(botsPayload.items).toHaveLength(1);
     expect(botsPayload.schedules).toHaveLength(1);
     expect(botsPayload.logs.length).toBeGreaterThanOrEqual(4);
+
+    // 验证 HR 仅设置线下面试时间时，自动填充默认地点「线下」、面试官「管理员」、飞书 Open ID 并关联日历机器人
+    const hrOfflineSched = await localApp.request(`/api/admin/candidates/${candId}/schedules`, {
+      method: "POST",
+      headers: { cookie: cookieFrom(hrLoginRes), "content-type": "application/json" },
+      body: JSON.stringify({
+        title: "GEO 运营初试 - 赵丹",
+        start_at: "2026-12-22T14:00:00+08:00",
+        end_at: "2026-12-22T15:00:00+08:00",
+      }),
+    });
+    expect(hrOfflineSched.status).toBe(201);
+    const { schedule: offlineSchedule } = (await hrOfflineSched.json()) as {
+      schedule: {
+        bot_id: number | null;
+        interviewer_name: string;
+        interviewer_open_id: string | null;
+        location: string;
+        sync_status: string;
+      };
+    };
+    expect(offlineSchedule.location).toBe("线下");
+    expect(offlineSchedule.interviewer_name).toBe("管理员");
+    expect(offlineSchedule.interviewer_open_id).toBe("ou_test_offline_admin");
+    expect(offlineSchedule.bot_id).toBe(bot.id);
+    expect(offlineSchedule.sync_status).toBe("synced");
   });
 
   it("CLI 永久授权审批、超管全量能力、前端零停机发布/回滚与协议热更新", async () => {
@@ -802,7 +828,8 @@ describe("后台", () => {
     expect(body.prompts.short).toContain("姓名 陈小满");
     expect(body.prompts.short).toContain("手机号 13812345678");
     expect(body.prompts.short).toContain("无需重复询问");
-    expect(body.prompts.short.split("\n")).toHaveLength(5);
+    expect(body.prompts.short).toContain("开放模式简历引导");
+    expect(body.prompts.short.split("\n")).toHaveLength(6);
     expect(body.prompts.full).toContain("姓名 陈小满");
     expect(body.prompts.full).toContain("手机号 13812345678");
     expect(body.prompts.full).toContain("不要再重复询问");
@@ -814,7 +841,7 @@ describe("后台", () => {
     );
     expect(evilRes.status).toBe(201);
     const evilBody = (await evilRes.json()) as { prompts: { short: string } };
-    expect(evilBody.prompts.short.split("\n")).toHaveLength(5);
+    expect(evilBody.prompts.short.split("\n")).toHaveLength(6);
   });
 
   it("用户管理显示内置管理员并支持管理员修改自己的密码", async () => {
@@ -1365,7 +1392,7 @@ describe("AI Token 管理与多模型智能切换", () => {
       throw new Error(`unexpected url: ${u}`);
     }) as typeof fetch;
 
-    const localApp = buildApp(db, config, fakeFetch).app;
+    const localApp = buildApp(db, { ...config, DEFAULT_INTERVIEWER_OPEN_ID: "ou_test_offline_admin" }, fakeFetch).app;
     const superLogin = await localApp.request("/api/admin/login", json({ password: "letmein" }));
     const superHeaders = { cookie: cookieFrom(superLogin) };
 
@@ -1512,7 +1539,7 @@ describe("AI Token 管理与多模型智能切换", () => {
       throw new Error(`unexpected url: ${u}`);
     }) as typeof fetch;
 
-    const localApp = buildApp(db, config, fakeFetch).app;
+    const localApp = buildApp(db, { ...config, DEFAULT_INTERVIEWER_OPEN_ID: "ou_test_offline_admin" }, fakeFetch).app;
     const superLogin = await localApp.request("/api/admin/login", json({ password: "letmein" }));
     const superHeaders = { cookie: cookieFrom(superLogin) };
 
@@ -1819,5 +1846,768 @@ describe("AI Token 管理与多模型智能切换", () => {
     expect(resumeFirstHtml).toContain('"interview_mode":"resume_first"');
     expect(resumeFirstHtml).toContain('<div class="claim-mode-banner" id="claimModeBanner">');
     expect(resumeFirstHtml).toContain("验证并获取面试码");
+  });
+
+  it("简历上传自动提取 5 项核心指标（含学校）并生成 5 维简历评分，支持详情页回填、编辑与重新评估", async () => {
+    const loginRes = await app.request("/api/admin/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: config.ADMIN_PASSWORD }),
+    });
+    const cookie = loginRes.headers.get("set-cookie")!.split(";")[0]!;
+
+    // 1. 上传简历自动提取 5 字段并生成 5 维简历分析与评分
+    const fd = new FormData();
+    const resumeContent = `个人简历
+姓名：林青禾
+手机号：138-6666-8888
+毕业院校：北京邮电大学
+最高学历：硕士研究生
+经验年限：4年
+项目经历：主导企业 GEO / SEO 内容增长项目，自然搜索询盘增长 160%，使用 Claude / DeepSeek 搭建自动化内容与数据分析工作流。`;
+    fd.append("file", new File([resumeContent], "林青禾_GEO运营.md", { type: "text/markdown" }));
+    fd.append("job_id", "geo-ops");
+
+    const uploadRes = await app.request("/api/admin/candidates/upload-resume", {
+      method: "POST",
+      headers: { cookie },
+      body: fd,
+    });
+    expect(uploadRes.status).toBe(201);
+    const upBody = (await uploadRes.json()) as {
+      candidate: { id: number; name: string; phone: string; education: string; school: string; work_years: string; resume_score: number };
+      parsed: {
+        fields: { name: string; phone: string; education: string; school: string; work_years: string };
+        analysis: { overall_score: number; grade: string; match_level: string; dimensions: { key: string; score: number }[] };
+      };
+    };
+    expect(upBody.candidate.name).toBe("林青禾");
+    expect(upBody.candidate.phone).toBe("13866668888");
+    expect(upBody.candidate.education).toBe("硕士");
+    expect(upBody.candidate.school).toBe("北京邮电大学");
+    expect(upBody.candidate.work_years).toBe("4年");
+    expect(upBody.candidate.resume_score).toBeGreaterThanOrEqual(65);
+    expect(upBody.parsed.analysis.dimensions).toHaveLength(5);
+
+    const candId = upBody.candidate.id;
+
+    // 2. 候选人列表按学校关键词检索并带回 school 与 resume_score
+    const listRes = (await (
+      await app.request(`/api/admin/candidates?q=${encodeURIComponent("北京邮电")}`, { headers: { cookie } })
+    ).json()) as { items: { id: number; school: string; resume_score: number; resume_match_level: string }[] };
+    expect(listRes.items.some((x) => x.id === candId && x.school === "北京邮电大学" && x.resume_score === upBody.candidate.resume_score)).toBe(true);
+
+    // 3. 候选人详情页返回完整 5 字段与 resume_analysis
+    const detailRes = (await (
+      await app.request(`/api/admin/candidates/${candId}`, { headers: { cookie } })
+    ).json()) as {
+      school: string;
+      resume_score: number;
+      resume_analysis: { overall_score: number; dimensions: { key: string; score: number }[]; suggested_questions: string[] };
+    };
+    expect(detailRes.school).toBe("北京邮电大学");
+    expect(detailRes.resume_score).toBe(upBody.candidate.resume_score);
+    expect(detailRes.resume_analysis.dimensions).toHaveLength(5);
+    expect(detailRes.resume_analysis.suggested_questions.length).toBeGreaterThanOrEqual(2);
+
+    // 4. 详情页行内修改学校字段并支持一键重新 AI 评估简历
+    const patchRes = await app.request(`/api/admin/candidates/${candId}`, {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ school: "清华大学" }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    const reanalyzeRes = await app.request(`/api/admin/candidates/${candId}/analyze-resume`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ backfill_empty: true }),
+    });
+    expect(reanalyzeRes.status).toBe(200);
+    const reBody = (await reanalyzeRes.json()) as { ok: boolean; analysis: { overall_score: number; dimensions: unknown[] } };
+    expect(reBody.ok).toBe(true);
+    expect(reBody.analysis.dimensions).toHaveLength(5);
+
+    // 重新评估不会覆盖 HR 已手工修改的「清华大学」
+    const afterDetail = (await (
+      await app.request(`/api/admin/candidates/${candId}`, { headers: { cookie } })
+    ).json()) as { school: string; resume_score: number };
+    expect(afterDetail.school).toBe("清华大学");
+
+    // 5. 补传无正文的 PNG 作品截图不会覆盖已有高质量简历评分
+    const pngFd = new FormData();
+    const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    pngFd.append("file", new File([fakePng], "作品集截图.png", { type: "image/png" }));
+    const pngRes = await app.request(`/api/admin/candidates/${candId}/attachments`, {
+      method: "POST",
+      headers: { cookie },
+      body: pngFd,
+    });
+    expect(pngRes.status).toBe(201);
+    const afterPngDetail = (await (
+      await app.request(`/api/admin/candidates/${candId}`, { headers: { cookie } })
+    ).json()) as { resume_score: number };
+    expect(afterPngDetail.resume_score).toBe(afterDetail.resume_score);
+  });
+});
+
+describe("开放模式 AI 引导提交简历、完整对话记录与自动联动分析", () => {
+  it("开放模式领码与 start 返回 should_request_resume=true，multipart 一体提交自动完成文件录入、简历5维分析与初面交叉评分", async () => {
+    // 1. 开放模式领码
+    const claimRes = await app.request(
+      "/api/v1/sessions",
+      json({ name: "周宁", phone: "13911223344", agree_privacy: true }),
+    );
+    expect(claimRes.status).toBe(201);
+    const claimBody = (await claimRes.json()) as {
+      code: string;
+      interview_mode: string;
+      has_resume: boolean;
+      should_request_resume: boolean;
+      resume_upload_api: string;
+      prompts: { short: string; full: string };
+    };
+    expect(claimBody.interview_mode).toBe("open");
+    expect(claimBody.has_resume).toBe(false);
+    expect(claimBody.should_request_resume).toBe(true);
+    expect(claimBody.resume_upload_api).toContain(`/api/v1/sessions/${claimBody.code}/resume`);
+    expect(claimBody.prompts.short).toContain("开放模式简历引导");
+
+    // 2. /start 实时返回模式与引导信号
+    const startRes = await app.request(
+      `/api/v1/sessions/${claimBody.code}/start`,
+      json({ client: "Claude Code", model: "claude-sonnet" }),
+    );
+    expect(startRes.status).toBe(200);
+    const startBody = (await startRes.json()) as {
+      nonce: string;
+      interview_mode: string;
+      has_resume: boolean;
+      should_request_resume: boolean;
+    };
+    expect(startBody.interview_mode).toBe("open");
+    expect(startBody.has_resume).toBe(false);
+    expect(startBody.should_request_resume).toBe(true);
+
+    // 3. 通过 multipart/form-data 一步同时发送面试记录 JSON（含 transcript）+ 简历文件
+    const submission = makeSubmission(claimBody.code, {
+      nonce: startBody.nonce,
+      candidate: { name: "周宁", contact: "13911223344" },
+      resume: { status: "provided", source: "uploaded_attachment", filename: "周宁_个人简历.md", note: "AI 一并上传" },
+      transcript: [
+        { role: "assistant", content: "你好，我是招聘负责人，我们开始第 1 题。" },
+        { role: "user", content: "我主导过 B2B 官网 SEO/GEO 增长项目，带来 150% 自然询盘增长。" },
+      ],
+    });
+    const resumeText = [
+      "# 周宁 个人简历",
+      "姓名：周宁",
+      "手机：13911223344",
+      "学历：硕士",
+      "毕业院校：复旦大学",
+      "工作年限：4年",
+      "## 工作经历",
+      "2022.06 - 至今 某科技公司 增长运营负责人：主导 SEO/GEO 与 AI 内容工作流，自然线索提升 150%。",
+    ].join("\n");
+
+    const fd = new FormData();
+    fd.append("submission", JSON.stringify(submission));
+    fd.append("resume", new File([Buffer.from(resumeText, "utf8")], "周宁_个人简历.md", { type: "text/markdown" }));
+
+    const subRes = await app.request(`/api/v1/sessions/${claimBody.code}/submission`, {
+      method: "POST",
+      body: fd,
+    });
+    expect(subRes.status).toBe(201);
+    const subBody = (await subRes.json()) as {
+      status: string;
+      resume_received: boolean;
+      attachment_count: number;
+      resume_upload_token?: string;
+    };
+    expect(subBody.status).toBe("received");
+    expect(subBody.resume_received).toBe(true);
+    expect(subBody.attachment_count).toBe(1);
+    // 已提交原件附件，不再重复签发补传令牌
+    expect(subBody.resume_upload_token).toBeUndefined();
+
+    // 4. 运行 Worker：捕获评分器收到的 resumeContext，验证自动完成 5 维简历分析 + 11 维交叉评分 + 飞书卡片含简历分
+    let capturedResumeCtx: unknown = null;
+    const baseMock = new MockScorer();
+    const spyScorer: Scorer = {
+      async score(req) {
+        capturedResumeCtx = req.resumeContext ?? null;
+        return baseMock.score(req);
+      },
+    };
+    const { deps, cards } = scoreDeps(db, config, spyScorer);
+    expect(await runOnce(deps)).toBe(true);
+    expect(capturedResumeCtx).toBeTruthy();
+    expect(JSON.stringify(capturedResumeCtx)).not.toContain("13911223344");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.resumeScore).toBeGreaterThan(0);
+    expect(cards[0]!.profileBrief).toContain("复旦大学");
+
+    // 5. 管理后台详情页验证：学历/学校/工作年限自动补全、简历5维评估、附件来源标记、完整对话记录
+    const cookie = await login();
+    const listRes = (await (await app.request("/api/admin/candidates", { headers: { cookie } })).json()) as {
+      items: { id: number; name: string; education: string; school: string; work_years: string; resume_score: number; attachment_count: number }[];
+    };
+    const item = listRes.items.find((x) => x.name === "周宁");
+    expect(item).toBeDefined();
+    expect(item!.education).toBe("硕士");
+    expect(item!.school).toBe("复旦大学");
+    expect(item!.work_years).toBe("4年");
+    expect(item!.resume_score).toBeGreaterThan(0);
+    expect(item!.attachment_count).toBe(1);
+
+    const detail = (await (await app.request(`/api/admin/candidates/${item!.id}`, { headers: { cookie } })).json()) as {
+      attachments: { filename: string; source: string }[];
+      submission: { transcript?: { role: string; content: string }[] };
+      resume_analysis: { overall_score: number; dimensions: unknown[] };
+    };
+    expect(detail.attachments[0]?.source).toBe("candidate_ai_file");
+    expect(detail.submission.transcript).toHaveLength(2);
+    expect(detail.resume_analysis.dimensions).toHaveLength(5);
+  });
+
+  it("纯 JSON 带文本简历自动归档 .md 并瘦身防 PII 冗余，同时签发 24h 补传原件令牌支持提交后补传与静默更新", async () => {
+    const claimRes = await app.request(
+      "/api/v1/sessions",
+      json({ name: "陈晨", phone: "13866778899", agree_privacy: true }),
+    );
+    const { code } = (await claimRes.json()) as { code: string };
+
+    // 1. 纯 JSON 提交对话框文本简历（含手机号，用于验证 submissions.raw 瘦身不留原文）
+    const subPayload = makeSubmission(code, {
+      candidate: { name: "陈晨", contact: "13866778899" },
+      resume: {
+        status: "provided",
+        source: "chat_text",
+        content: "陈晨，手机 13866778899，本科毕业于武汉大学，3年内容运营与数据分析经验，常用 Claude 与 Python 搭建自动化周报。",
+        note: "候选人对话整理版",
+      },
+    });
+    const subRes = await app.request(`/api/v1/sessions/${code}/submission`, json(subPayload));
+    expect(subRes.status).toBe(201);
+    const subBody = (await subRes.json()) as {
+      resume_received: boolean;
+      attachment_count: number;
+      resume_upload_token?: string;
+      resume_upload_url?: string;
+    };
+    expect(subBody.resume_received).toBe(true);
+    expect(subBody.attachment_count).toBe(1);
+    expect(subBody.resume_upload_token).toBeTruthy();
+    expect(subBody.resume_upload_url).toContain("rt=");
+
+    // 验证 submissions.raw 已裁剪 resume.content，防止明文 PII 冗余存储
+    const { rows: rawRows } = await db.query<{ raw: { resume?: { content?: string; attachment_id?: number } } }>(
+      "SELECT raw FROM submissions LIMIT 1",
+    );
+    expect(rawRows[0]?.raw.resume?.content).toBeUndefined();
+    expect(rawRows[0]?.raw.resume?.attachment_id).toBeGreaterThan(0);
+
+    // 验证已生成 candidate_ai_text 附件
+    const { rows: attRows } = await db.query<{ filename: string; source: string }>(
+      "SELECT filename, source FROM candidate_attachments",
+    );
+    expect(attRows).toEqual([{ filename: "陈晨_个人简历与介绍.md", source: "candidate_ai_text" }]);
+
+    // 2. 先执行一次评分 Worker
+    const { deps, cards } = scoreDeps(db, config, new MockScorer());
+    expect(await runOnce(deps)).toBe(true);
+    expect(cards).toHaveLength(1);
+
+    // 3. 无补传令牌提交后上传应返回 403
+    const unauthFd = new FormData();
+    unauthFd.append("file", new File([Buffer.from("简历内容", "utf8")], "原件.txt", { type: "text/plain" }));
+    const unauthRes = await app.request(`/api/v1/sessions/${code}/resume`, { method: "POST", body: unauthFd });
+    expect(unauthRes.status).toBe(403);
+
+    // 4. 凭有效 24h 补传令牌上传原件，自动入队 analyze_resume 并静默重评（不重复发飞书卡片）
+    const postFd = new FormData();
+    postFd.append(
+      "file",
+      new File(
+        [Buffer.from("姓名：陈晨\n硕士 浙江大学 5年GEO搜索增长与AI工作流实战，自然流量提升200%", "utf8")],
+        "陈晨_完整原件.txt",
+        { type: "text/plain" },
+      ),
+    );
+    const postRes = await app.request(`/api/v1/sessions/${code}/resume`, {
+      method: "POST",
+      headers: { "x-resume-token": subBody.resume_upload_token! },
+      body: postFd,
+    });
+    expect(postRes.status).toBe(201);
+    const postBody = (await postRes.json()) as { queued_analysis: boolean; attachment: { source: string } };
+    expect(postBody.queued_analysis).toBe(true);
+    expect(postBody.attachment.source).toBe("candidate_post_upload");
+
+    // 消费 analyze_resume + 静默重评 score 任务
+    expect(await runOnce(deps)).toBe(true);
+    expect(await runOnce(deps)).toBe(true);
+    // 静默重评不重复推送飞书通知
+    expect(cards).toHaveLength(1);
+
+    // 5. 再补传一张无正文 PNG 截图时：保留已有高质量简历分，且 resume_parse_status 不会卡死在 pending
+    const { rows: beforePng } = await db.query<{ resume_score: number }>("SELECT resume_score FROM sessions WHERE code = $1", [code]);
+    const pngFd = new FormData();
+    const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    pngFd.append("file", new File([fakePng], "作品截图.png", { type: "image/png" }));
+    const pngUp = await app.request(`/api/v1/sessions/${code}/resume`, {
+      method: "POST",
+      headers: { "x-resume-token": subBody.resume_upload_token! },
+      body: pngFd,
+    });
+    expect(pngUp.status).toBe(201);
+    expect(await runOnce(deps)).toBe(true); // analyze_resume
+    expect(await runOnce(deps)).toBe(true); // silent score
+    const { rows: afterPng } = await db.query<{ resume_score: number; resume_parse_status: string }>(
+      "SELECT resume_score, resume_parse_status FROM sessions WHERE code = $1",
+      [code],
+    );
+    expect(afterPng[0]?.resume_score).toBe(beforePng[0]?.resume_score);
+    expect(afterPng[0]?.resume_parse_status).not.toBe("pending");
+  });
+
+  it("提交前先调 /resume 预上传原件，随后提交含 resume.content 的 JSON 不会重复生成 .md 附件，且强制单会话最多 3 份上限", async () => {
+    const claimRes = await app.request(
+      "/api/v1/sessions",
+      json({ name: "陆远", phone: "13700112233", agree_privacy: true }),
+    );
+    const { code } = (await claimRes.json()) as { code: string };
+
+    // 预上传 1 份简历
+    const fd1 = new FormData();
+    fd1.append("file", new File([Buffer.from("陆远简历正文，本科 北京邮电大学 4年经验", "utf8")], "陆远简历.txt", { type: "text/plain" }));
+    const up1 = await app.request(`/api/v1/sessions/${code}/resume`, { method: "POST", body: fd1 });
+    expect(up1.status).toBe(201);
+    const up1Body = (await up1.json()) as { attachment: { id: number }; queued_analysis: boolean };
+    expect(up1Body.queued_analysis).toBe(false);
+
+    // 连续上传到上限（共 3 份）后，第 4 份应被 422 拦截
+    for (const i of [2, 3]) {
+      const fdi = new FormData();
+      fdi.append("file", new File([Buffer.from(`补充材料 ${i}`, "utf8")], `补充材料_${i}.txt`, { type: "text/plain" }));
+      const upi = await app.request(`/api/v1/sessions/${code}/resume`, { method: "POST", body: fdi });
+      expect(upi.status).toBe(201);
+    }
+    const fd4 = new FormData();
+    fd4.append("file", new File([Buffer.from("超限文件", "utf8")], "超限.txt", { type: "text/plain" }));
+    const up4 = await app.request(`/api/v1/sessions/${code}/resume`, { method: "POST", body: fd4 });
+    expect(up4.status).toBe(422);
+
+    // 提交 JSON 时即便又附带了提取文字 resume.content，也不应再额外生成多余 .md 附件
+    const subRes = await app.request(
+      `/api/v1/sessions/${code}/submission`,
+      json(
+        makeSubmission(code, {
+          candidate: { name: "陆远", contact: "13700112233" },
+          resume: {
+            status: "provided",
+            source: "file_extracted",
+            attachment_id: up1Body.attachment.id,
+            content: "这是一段 AI 从简历里提取出的较长文字内容，超过二十个字符用于测试防重复归档机制。",
+          },
+        }),
+      ),
+    );
+    expect(subRes.status).toBe(201);
+    const subBody = (await subRes.json()) as { attachment_count: number };
+    expect(subBody.attachment_count).toBe(3);
+  });
+
+  it("招聘漏斗完整流转：待Agent面 → 已Agent面 → 待初试 → 已初试 → 复试中 → 已录用，任意环节本轮Pass归因与一键恢复", async () => {
+    const cookie = await login();
+    const headers = { cookie, "content-type": "application/json" };
+
+    // 1. 上传 1 份简历建档（处于 待Agent面）
+    const fd = new FormData();
+    fd.append(
+      "file",
+      new File([Buffer.from("王晨简历\n手机：13800001111\n本科 浙江大学 3年经验", "utf8")], "王晨-简历.txt", {
+        type: "text/plain",
+      }),
+    );
+    const upRes = await app.request("/api/admin/candidates/upload-resume", {
+      method: "POST",
+      headers: { cookie },
+      body: fd,
+    });
+    expect(upRes.status).toBe(201);
+    const resumeCand = ((await upRes.json()) as { candidate: { id: number } }).candidate;
+
+    // 在待Agent面阶段直接点本轮Pass -> 自动记录 rejected_stage = 'resume'，退出现待Agent面并进入暂不推进
+    const passResume = await app.request(`/api/admin/candidates/${resumeCand.id}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "rejected", notes: "简历年限不符" }),
+    });
+    expect(passResume.status).toBe(200);
+    expect(await passResume.json()).toMatchObject({ ok: true, status: "rejected", rejected_stage: "resume" });
+
+    const pendingAfterPass = (await (
+      await app.request("/api/admin/candidates?status=pending_agent", { headers: { cookie } })
+    ).json()) as { items: { id: number }[] };
+    expect(pendingAfterPass.items).toHaveLength(0);
+
+    const rejResumeList = (await (
+      await app.request("/api/admin/candidates?status=rejected&rejected_stage=resume", { headers: { cookie } })
+    ).json()) as { items: { id: number; review_status: string; rejected_stage: string }[] };
+    expect(rejResumeList.items).toHaveLength(1);
+    expect(rejResumeList.items[0]).toMatchObject({
+      id: resumeCand.id,
+      review_status: "rejected",
+      rejected_stage: "resume",
+    });
+
+    // 一键恢复推进 -> 自动回到 pending_agent（待Agent面）
+    const restoreResume = await app.request(`/api/admin/candidates/${resumeCand.id}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ restore: true }),
+    });
+    expect(restoreResume.status).toBe(200);
+    expect(await restoreResume.json()).toMatchObject({ ok: true, status: "pending_agent", rejected_stage: null });
+
+    // 2. 新建 2 位完成 Agent 面试的候选人，验证初试 -> 复试 -> Pass 归因 & 日程自动推进
+    const c1 = await claim("赵敏");
+    await submit(c1.code);
+    const c2 = await claim("周芷若");
+    await submit(c2.code);
+
+    const allBefore = (await (
+      await app.request("/api/admin/candidates?status=agent_done", { headers: { cookie } })
+    ).json()) as { items: { id: number; name: string }[] };
+    const id1 = allBefore.items.find((x) => x.name === "赵敏")!.id;
+    const id2 = allBefore.items.find((x) => x.name === "周芷若")!.id;
+
+    // 赵敏：排初试日程 -> 自动推进到待初试 -> 标记已初试 -> 排复试日程自动推进到复试中 -> 本轮Pass（复试Pass）
+    const sched1 = await app.request(`/api/admin/candidates/${id1}/schedules`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        title: "GEO 运营初试 - 赵敏",
+        start_at: "2026-12-20T06:00:00.000Z",
+        end_at: "2026-12-20T07:00:00.000Z",
+        interviewer_name: "招聘负责人",
+      }),
+    });
+    expect(sched1.status).toBe(201);
+
+    const detailAfterSched1 = (await (
+      await app.request(`/api/admin/candidates/${id1}`, { headers: { cookie } })
+    ).json()) as { review_status: string };
+    expect(detailAfterSched1.review_status).toBe("first_pending");
+
+    await app.request(`/api/admin/candidates/${id1}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "first_done" }),
+    });
+
+    // 已初试状态下再排日程 -> 自动推进到复试中
+    const sched2 = await app.request(`/api/admin/candidates/${id1}/schedules`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        title: "GEO 运营复试 - 赵敏",
+        start_at: "2026-12-22T06:00:00.000Z",
+        end_at: "2026-12-22T07:00:00.000Z",
+        interviewer_name: "招聘负责人",
+      }),
+    });
+    expect(sched2.status).toBe(201);
+
+    const detailAfterSched2 = (await (
+      await app.request(`/api/admin/candidates/${id1}`, { headers: { cookie } })
+    ).json()) as { review_status: string };
+    expect(detailAfterSched2.review_status).toBe("second_round");
+
+    // 复试中本轮Pass -> rejected_stage = 'second_round'
+    const passSecond = await app.request(`/api/admin/candidates/${id1}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "rejected" }),
+    });
+    expect(await passSecond.json()).toMatchObject({ ok: true, status: "rejected", rejected_stage: "second_round" });
+
+    // 恢复推进 -> 自动回到 second_round
+    const restoreSecond = await app.request(`/api/admin/candidates/${id1}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ restore: true }),
+    });
+    expect(await restoreSecond.json()).toMatchObject({ ok: true, status: "second_round", rejected_stage: null });
+
+    // 周芷若：进入初试 -> 已初试 -> 本轮Pass（初试Pass）
+    await app.request(`/api/admin/candidates/${id2}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "first_pending" }),
+    });
+    await app.request(`/api/admin/candidates/${id2}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "first_done" }),
+    });
+    const passFirst = await app.request(`/api/admin/candidates/${id2}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "rejected" }),
+    });
+    expect(await passFirst.json()).toMatchObject({ ok: true, status: "rejected", rejected_stage: "first_done" });
+
+    // 3. 验证 stats 互斥求和恒等于 total_candidates，且 in_interview 聚合正确
+    const stats = (await (await app.request("/api/admin/stats", { headers: { cookie } })).json()) as {
+      total_candidates: number;
+      in_interview_count: number;
+      status_counts: Record<string, number>;
+      rejected_stage_counts: Record<string, number>;
+    };
+    const sumStages = Object.values(stats.status_counts).reduce((a, b) => a + b, 0);
+    expect(sumStages).toBe(stats.total_candidates);
+    expect(stats.status_counts).toMatchObject({
+      pending_agent: 1,
+      agent_done: 0,
+      first_pending: 0,
+      first_done: 0,
+      second_round: 1,
+      hired: 0,
+      rejected: 1,
+    });
+    expect(stats.in_interview_count).toBe(1);
+    expect(stats.rejected_stage_counts.first_done).toBe(1);
+
+    // 4. 边界防护：未交 Agent 面试不能手动设为 agent_done；已交 Agent 面试不能退回 pending_agent
+    const invalidAgentDone = await app.request(`/api/admin/candidates/${resumeCand.id}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "agent_done" }),
+    });
+    expect(invalidAgentDone.status).toBe(422);
+
+    const invalidPendingAgent = await app.request(`/api/admin/candidates/${id1}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "pending_agent" }),
+    });
+    expect(invalidPendingAgent.status).toBe(422);
+
+    const inInterviewRes = (await (
+      await app.request("/api/admin/candidates?status=in_interview", { headers: { cookie } })
+    ).json()) as { items: { id: number }[] };
+    expect(inInterviewRes.items.map((x) => x.id)).toEqual([id1]);
+  });
+
+  it("简历上传 AI 超时先规则兜底建档，后台异步自动重试最多 3 次并在成功后升级为 AI 评估", async () => {
+    let fetchCallCount = 0;
+    const flakyFetch = (async () => {
+      fetchCallCount += 1;
+      if (fetchCallCount <= 2) {
+        throw new Error("The operation was aborted due to timeout");
+      }
+      return Response.json({
+        model: "deepseek-v4-pro",
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content: JSON.stringify({
+                name: "赵超时",
+                phone: "13911112222",
+                education: "本科",
+                school: "中国地质大学",
+                work_years: "2年",
+                analysis: {
+                  summary: "AI 深度解析完成：具备扎实的 AI 工作流与自动化评测经验。",
+                  dimensions: [
+                    { key: "role_match", score: 92, evidence: ["AI 工作流落地"], reason: "高度匹配" },
+                    { key: "experience_depth", score: 90, evidence: ["工单降 60%"], reason: "实战扎实" },
+                    { key: "ai_digital_literacy", score: 94, evidence: ["Dify 与脚本"], reason: "工具熟练" },
+                    { key: "education_potential", score: 86, evidence: ["中国地质大学本科"], reason: "基础扎实" },
+                    { key: "resume_quality", score: 90, evidence: ["表达清晰"], reason: "结构完整" },
+                  ],
+                  highlights: ["AI 客服与测评脚本落地扎实"],
+                  risks: ["暂无 GEO 独立操盘经验"],
+                  suggested_questions: ["请介绍评测脚本如何迭代？"],
+                  skill_tags: ["AI 工具实战", "Dify", "自动化脚本"],
+                  career_highlights: [{ period: "2024 - 至今", org: "某电商公司", role: "AI 运营", impact: "客服工单降低 60%" }],
+                },
+              }),
+            },
+          },
+        ],
+      });
+    }) as unknown as typeof fetch;
+
+    const dsConfig = testConfig({ SCORER: "deepseek", DEEPSEEK_API_KEY: "ds-test-key" });
+    const dsApp = buildApp(db, dsConfig, flakyFetch).app;
+    const loginRes = await dsApp.request("/api/admin/login", json({ password: "letmein" }));
+    expect(loginRes.status).toBe(200);
+    const cookie = cookieFrom(loginRes);
+
+    // 1. 第 1 次（上传接口）AI 超时 -> 立刻规则兜底建档，并自动入队异步重试（最多 3 次）
+    const fd = new FormData();
+    fd.append("job_id", "geo-ops");
+    fd.append("file", new File(["姓名：赵超时\n电话：13911112222\n本科 中国地质大学"], "赵超时简历.txt", { type: "text/plain" }));
+    const upRes = await dsApp.request("/api/admin/candidates/upload-resume", {
+      method: "POST",
+      headers: { cookie },
+      body: fd,
+    });
+    expect(upRes.status).toBe(201);
+    const upData = (await upRes.json()) as {
+      candidate: { id: number; resume_parse_status: string };
+      parsed: { method: string; async_retry?: { status: string; max_attempts: number } };
+    };
+    expect(upData.candidate.resume_parse_status).toBe("fallback");
+    expect(upData.parsed.method).toBe("heuristic");
+    expect(upData.parsed.async_retry).toMatchObject({ status: "queued", max_attempts: 3 });
+
+    // 列表接口也返回 resume_async_retry 供前端列表页感知异步重试并自动轮询
+    const listRes = (await (await dsApp.request("/api/admin/candidates", { headers: { cookie } })).json()) as {
+      items: { id: number; resume_async_retry?: { status: string; max_attempts: number } | null }[];
+    };
+    const listedCand = listRes.items.find((x) => x.id === upData.candidate.id);
+    expect(listedCand?.resume_async_retry).toMatchObject({ status: "queued", max_attempts: 3 });
+
+    // 让任务立即到期执行（测试环境不等待退避时间）
+    await db.query("UPDATE tasks SET run_at = now() - interval '1 second' WHERE kind = 'analyze_resume'");
+
+    const { ConfiguredResumeParser } = await import("../../src/services/resume-parser.js");
+    const retryParser = new ConfiguredResumeParser(dsConfig, flakyFetch, db);
+    const workerDeps = { ...scoreDeps(db, dsConfig, new MockScorer()).deps, resumeParser: retryParser };
+
+    // 2. Worker 第 1 次重试仍然超时 -> 记录 retrying (attempts=1/3)，保留兜底数据
+    const ran1 = await runOnce(workerDeps);
+    expect(ran1).toBe(true);
+    const midDetail = (await (
+      await dsApp.request(`/api/admin/candidates/${upData.candidate.id}`, { headers: { cookie } })
+    ).json()) as {
+      resume_parse_status: string;
+      resume_analysis: { method: string; overall_score: number };
+      resume_parsed_data: { async_retry?: { status: string; attempts: number; max_attempts: number } };
+    };
+    expect(midDetail.resume_parse_status).toBe("fallback");
+    expect(midDetail.resume_analysis.method).toBe("heuristic");
+    expect(midDetail.resume_parsed_data.async_retry).toMatchObject({ status: "retrying", attempts: 1, max_attempts: 3 });
+
+    // 3. Worker 第 2 次重试成功 -> 自动升级为 AI 深度评估，更新分数与状态
+    await db.query("UPDATE tasks SET run_at = now() - interval '1 second' WHERE kind = 'analyze_resume'");
+    const ran2 = await runOnce(workerDeps);
+    expect(ran2).toBe(true);
+    const doneDetail = (await (
+      await dsApp.request(`/api/admin/candidates/${upData.candidate.id}`, { headers: { cookie } })
+    ).json()) as {
+      resume_parse_status: string;
+      resume_score: number;
+      resume_analysis: { method: string; overall_score: number; skill_tags: string[] };
+      resume_parsed_data: { async_retry?: { status: string; attempts: number; max_attempts: number } };
+    };
+    expect(doneDetail.resume_parse_status).toBe("parsed");
+    expect(doneDetail.resume_score).toBe(91);
+    expect(doneDetail.resume_analysis.method).toBe("ai");
+    expect(doneDetail.resume_analysis.skill_tags).toEqual(["AI 工具实战", "Dify", "自动化脚本"]);
+    expect(doneDetail.resume_parsed_data.async_retry).toMatchObject({ status: "succeeded", attempts: 2, max_attempts: 3 });
+
+    // 4. 防降级保护：已有 AI 深度评估后，若后续手动重评遭遇临时超时，不得覆盖销毁已有 AI 分析
+    const timeoutOnlyFetch = (async () => {
+      throw new Error("The operation was aborted due to timeout");
+    }) as unknown as typeof fetch;
+    const timeoutApp = buildApp(db, dsConfig, timeoutOnlyFetch).app;
+    const reanalyzeRes = await timeoutApp.request(`/api/admin/candidates/${upData.candidate.id}/analyze-resume`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ backfill_empty: true }),
+    });
+    expect(reanalyzeRes.status).toBe(200);
+    const afterTimeoutDetail = (await (
+      await dsApp.request(`/api/admin/candidates/${upData.candidate.id}`, { headers: { cookie } })
+    ).json()) as {
+      resume_parse_status: string;
+      resume_score: number;
+      resume_analysis: { method: string; overall_score: number };
+    };
+    expect(afterTimeoutDetail.resume_parse_status).toBe("parsed");
+    expect(afterTimeoutDetail.resume_score).toBe(91);
+    expect(afterTimeoutDetail.resume_analysis.method).toBe("ai");
+  });
+
+  it("人工复核确认后标记为已完成人工复核，移出人工复核列表与计数，并支持恢复需复核", async () => {
+    const { code } = await claim("复核测试候选人");
+    const subRes = await submit(code, { candidate: { name: "复核测试候选人", contact: "13900112233" } });
+    expect(subRes.status).toBe(201);
+    await runOnce(scoreDeps(db, config, new MockScorer()).deps);
+
+    const cookie = await login();
+    const { rows } = await db.query<{ id: number }>("SELECT id FROM sessions WHERE code = $1", [code]);
+    const sid = rows[0]!.id;
+
+    // 强制置为需人工复核并附带矛盾标签
+    await db.query("UPDATE scores SET needs_review = true, flags = ARRAY['resume_mismatch', 'inconsistent'] WHERE session_id = $1", [sid]);
+
+    const beforeStats = (await (await app.request("/api/admin/stats", { headers: { cookie } })).json()) as { needs_review_count: number };
+    expect(beforeStats.needs_review_count).toBe(1);
+
+    const beforeList = (await (await app.request("/api/admin/candidates?recommendation=needs_review", { headers: { cookie } })).json()) as {
+      items: { id: number; needs_review: boolean; manual_review_cleared: boolean }[];
+    };
+    expect(beforeList.items.map((x) => x.id)).toEqual([sid]);
+    expect(beforeList.items[0]).toMatchObject({ needs_review: true, manual_review_cleared: false });
+
+    // 点击「已完成人工复核」
+    const clearRes = await app.request(`/api/admin/candidates/${sid}`, {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ manual_review_cleared: true }),
+    });
+    expect(clearRes.status).toBe(200);
+    const clearBody = (await clearRes.json()) as {
+      ok: boolean;
+      manual_review_cleared: boolean;
+      manual_review_cleared_at: string | null;
+      manual_review_cleared_by: string | null;
+    };
+    expect(clearBody.manual_review_cleared).toBe(true);
+    expect(clearBody.manual_review_cleared_at).toBeTruthy();
+    expect(clearBody.manual_review_cleared_by).toBeTruthy();
+
+    // 统计计数清零、人工复核筛选列表不再出现该候选人
+    const afterStats = (await (await app.request("/api/admin/stats", { headers: { cookie } })).json()) as { needs_review_count: number };
+    expect(afterStats.needs_review_count).toBe(0);
+
+    const afterReviewList = (await (await app.request("/api/admin/candidates?recommendation=needs_review", { headers: { cookie } })).json()) as {
+      items: { id: number }[];
+    };
+    expect(afterReviewList.items).toHaveLength(0);
+
+    // 详情页返回已完成人工复核标记及审计轨迹
+    const detail = (await (await app.request(`/api/admin/candidates/${sid}`, { headers: { cookie } })).json()) as {
+      needs_review: boolean;
+      raw_needs_review: boolean;
+      manual_review_cleared: boolean;
+      timeline: { action: string }[];
+    };
+    expect(detail.needs_review).toBe(false);
+    expect(detail.raw_needs_review).toBe(true);
+    expect(detail.manual_review_cleared).toBe(true);
+    expect(detail.timeline.some((t) => t.action === "manual_review_confirm")).toBe(true);
+
+    // 撤回恢复需复核
+    const reopenRes = await app.request(`/api/admin/candidates/${sid}`, {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ manual_review_cleared: false }),
+    });
+    expect(reopenRes.status).toBe(200);
+    const reopenStats = (await (await app.request("/api/admin/stats", { headers: { cookie } })).json()) as { needs_review_count: number };
+    expect(reopenStats.needs_review_count).toBe(1);
+    const reopenList = (await (await app.request("/api/admin/candidates?recommendation=needs_review", { headers: { cookie } })).json()) as {
+      items: { id: number }[];
+    };
+    expect(reopenList.items.map((x) => x.id)).toEqual([sid]);
   });
 });

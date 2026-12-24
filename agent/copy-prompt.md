@@ -34,4 +34,4 @@
 }
 ```
 
-安装后对 AI 说："用 jobai 开始JobAI 运营面试，面试码 {code}"。MCP 提供 `get_brief`、`start_interview`、`submit_interview` 三个工具。
+安装后对 AI 说："用 jobai 开始 GEO 运营面试，面试码 {code}"。MCP 提供 `get_brief`、`start_interview`、`submit_interview` 三个工具。

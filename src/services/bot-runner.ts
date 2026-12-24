@@ -1,6 +1,7 @@
 import type { Config } from "../config.js";
 import type { Db } from "../db/pool.js";
 import { decrypt } from "./crypto.js";
+import { EFFECTIVE_STAGE_SQL } from "../contracts/funnel.js";
 import {
   buildCard,
   buildDailyReportCard,
@@ -68,7 +69,7 @@ export async function logBotPush(
 
 export async function collectDailyReportData(db: Db, publicBaseUrl: string, now = new Date()): Promise<DailyReportData> {
   const { date } = shanghaiNow(now);
-  const [summaryRes, topRes, schedRes] = await Promise.all([
+  const [summaryRes, topRes, schedRes, trendRes, agentRes, trackRes, bucketRes] = await Promise.all([
     db.query(
       `SELECT
          (SELECT count(*) FROM sessions WHERE status <> 'pending_claim' AND (timezone('Asia/Shanghai', issued_at))::date = $1::date)::int AS today_issued,
@@ -76,26 +77,63 @@ export async function collectDailyReportData(db: Db, publicBaseUrl: string, now 
          (SELECT count(*) FROM submissions sub JOIN scores sc ON sc.session_id = sub.session_id
             WHERE (timezone('Asia/Shanghai', sub.received_at))::date = $1::date AND sc.recommendation = '优先约面')::int AS today_priority,
          (SELECT count(*) FROM submissions WHERE received_at > now() - interval '7 days')::int AS week_submitted,
+         (SELECT count(*) FROM submissions WHERE received_at > now() - interval '14 days' AND received_at <= now() - interval '7 days')::int AS prev_week_submitted,
          (SELECT count(*) FROM submissions)::int AS total_submitted,
+         (SELECT count(*) FROM sessions WHERE source = 'resume_upload' OR EXISTS (SELECT 1 FROM submissions sub WHERE sub.session_id = sessions.id))::int AS total_candidates,
+         (SELECT count(*) FROM sessions s LEFT JOIN submissions sub ON sub.session_id = s.id LEFT JOIN reviews r ON r.session_id = s.id WHERE (s.source = 'resume_upload' OR sub.session_id IS NOT NULL) AND (${EFFECTIVE_STAGE_SQL}) = 'pending_agent')::int AS resume_pending_count,
+         (SELECT count(*) FROM sessions WHERE status <> 'pending_claim')::int AS total_issued,
+         (SELECT count(*) FROM scores WHERE recommendation = '优先约面')::int AS total_priority,
          (SELECT round(avg(total))::int FROM scores) AS avg_total,
-         (SELECT count(*) FROM reviews WHERE status = 'new')::int AS pending,
-         (SELECT count(*) FROM scores WHERE needs_review = true)::int AS needs_review,
-         (SELECT count(*) FROM reviews WHERE status = 'invite')::int AS invited,
-         (SELECT count(*) FROM reviews WHERE status = 'hired')::int AS hired`,
+         (SELECT round(avg(resume_score))::int FROM sessions WHERE resume_score IS NOT NULL) AS avg_resume_score,
+         (SELECT round(avg(ai_points)::numeric, 1)::float FROM scores) AS avg_ai,
+         (SELECT round(avg(ops_points)::numeric, 1)::float FROM scores) AS avg_ops,
+         (SELECT round(avg(thinking_points)::numeric, 1)::float FROM scores) AS avg_thinking,
+         (SELECT count(*) FROM sessions s LEFT JOIN submissions sub ON sub.session_id = s.id LEFT JOIN reviews r ON r.session_id = s.id WHERE (s.source = 'resume_upload' OR sub.session_id IS NOT NULL) AND (${EFFECTIVE_STAGE_SQL}) = 'agent_done')::int AS pending,
+         (SELECT count(*) FROM scores sc LEFT JOIN reviews r ON r.session_id = sc.session_id WHERE sc.needs_review = true AND r.manual_review_cleared_at IS NULL)::int AS needs_review,
+         (SELECT count(*) FROM reviews WHERE status IN ('first_pending', 'first_done', 'second_round'))::int AS invited,
+         (SELECT count(*) FROM reviews WHERE status = 'first_pending')::int AS first_pending,
+         (SELECT count(*) FROM reviews WHERE status = 'first_done')::int AS first_done,
+         (SELECT count(*) FROM reviews WHERE status = 'second_round')::int AS second_round,
+         (SELECT count(*) FROM reviews WHERE status = 'hired')::int AS hired,
+         (SELECT count(*) FROM reviews WHERE status = 'rejected')::int AS rejected`,
       [date],
     ),
-    db.query<{ name: string; total: number; client: string; recommendation: string }>(
-      `SELECT s.name, sc.total,
+    db.query<{
+      session_id: number;
+      name: string;
+      total: number;
+      client: string;
+      recommendation: string;
+      resume_score: number | null;
+      track: string | null;
+      review_status: string | null;
+      rejected_stage: string | null;
+    }>(
+      `SELECT s.id AS session_id,
+              s.name,
+              sc.total,
               COALESCE(NULLIF(trim(sub.raw->'client'->>'product'), ''), NULLIF(trim(s.client_product), ''), '未知 Agent') AS client,
-              sc.recommendation
+              sc.recommendation,
+              s.resume_score,
+              COALESCE(sc.llm_output->>'ops_track_confirmed', sub.raw->>'ops_track') AS track,
+              (${EFFECTIVE_STAGE_SQL}) AS review_status,
+              CASE WHEN r.status = 'rejected' THEN r.rejected_stage ELSE NULL END AS rejected_stage
        FROM sessions s
        JOIN submissions sub ON sub.session_id = s.id
        JOIN scores sc ON sc.session_id = s.id
+       LEFT JOIN reviews r ON r.session_id = s.id
        ORDER BY sc.total DESC, s.submitted_at DESC
-       LIMIT 3`,
+       LIMIT 5`,
     ),
-    db.query<{ candidate_name: string; title: string; start_at: string; interviewer_name: string }>(
-      `SELECT s.name AS candidate_name, isch.title, isch.start_at, isch.interviewer_name
+    db.query<{
+      candidate_name: string;
+      title: string;
+      start_at: string;
+      interviewer_name: string;
+      location: string | null;
+      sync_status: string | null;
+    }>(
+      `SELECT s.name AS candidate_name, isch.title, isch.start_at, isch.interviewer_name, isch.location, isch.sync_status
        FROM interview_schedules isch
        JOIN sessions s ON s.id = isch.session_id
        WHERE isch.start_at >= now() - interval '2 hours'
@@ -103,13 +141,88 @@ export async function collectDailyReportData(db: Db, publicBaseUrl: string, now 
        ORDER BY isch.start_at ASC
        LIMIT 5`,
     ),
+    db.query<{ date: string; issued: number; submitted: number; priority: number; avg_total: number | null }>(
+      `WITH days AS (
+         SELECT generate_series(
+           $1::date - interval '13 days',
+           $1::date,
+           interval '1 day'
+         )::date AS d
+       ),
+       iss AS (
+         SELECT (timezone('Asia/Shanghai', issued_at))::date AS d, count(*)::int AS c
+         FROM sessions
+         WHERE status <> 'pending_claim' AND issued_at >= now() - interval '15 days'
+         GROUP BY 1
+       ),
+       sub_day AS (
+         SELECT (timezone('Asia/Shanghai', sub.received_at))::date AS d,
+                count(*)::int AS submitted,
+                count(*) FILTER (WHERE sc.recommendation = '优先约面')::int AS priority,
+                round(avg(sc.total))::int AS avg_total
+         FROM submissions sub
+         LEFT JOIN scores sc ON sc.session_id = sub.session_id
+         WHERE sub.received_at >= now() - interval '15 days'
+         GROUP BY 1
+       )
+       SELECT to_char(days.d, 'YYYY-MM-DD') AS date,
+              COALESCE(iss.c, 0)::int AS issued,
+              COALESCE(sub_day.submitted, 0)::int AS submitted,
+              COALESCE(sub_day.priority, 0)::int AS priority,
+              sub_day.avg_total
+       FROM days
+       LEFT JOIN iss ON iss.d = days.d
+       LEFT JOIN sub_day ON sub_day.d = days.d
+       ORDER BY days.d ASC`,
+      [date],
+    ),
+    db.query<{ agent: string; count: number; avg_total: number | null; priority_count: number }>(
+      `SELECT COALESCE(NULLIF(trim(sub.raw->'client'->>'product'), ''), NULLIF(trim(s.client_product), ''), '未知 Agent') AS agent,
+              count(*)::int AS count,
+              round(avg(sc.total))::int AS avg_total,
+              count(*) FILTER (WHERE sc.recommendation = '优先约面')::int AS priority_count
+       FROM sessions s
+       JOIN submissions sub ON sub.session_id = s.id
+       LEFT JOIN scores sc ON sc.session_id = s.id
+       GROUP BY 1
+       ORDER BY count DESC, avg_total DESC NULLS LAST`,
+    ),
+    db.query<{ track: string; count: number; avg_total: number | null }>(
+      `SELECT COALESCE(sc.llm_output->>'ops_track_confirmed', sub.raw->>'ops_track', 'unknown') AS track,
+              count(*)::int AS count,
+              round(avg(sc.total))::int AS avg_total
+       FROM submissions sub
+       LEFT JOIN scores sc ON sc.session_id = sub.session_id
+       GROUP BY 1
+       ORDER BY count DESC`,
+    ),
+    db.query<{ bucket: string; count: number }>(
+      `SELECT CASE
+                WHEN sc.total >= 90 THEN '90-100'
+                WHEN sc.total >= 80 THEN '80-89'
+                WHEN sc.total >= 70 THEN '70-79'
+                WHEN sc.total >= 60 THEN '60-69'
+                ELSE '<60'
+              END AS bucket,
+              count(*)::int AS count
+       FROM scores sc
+       GROUP BY 1`,
+    ),
   ]);
+
+  const bucketOrder = ["90-100", "80-89", "70-79", "60-69", "<60"];
+  const bucketMap = new Map(bucketRes.rows.map((r) => [r.bucket, r.count]));
+  const score_buckets = bucketOrder.map((bucket) => ({ bucket, count: bucketMap.get(bucket) ?? 0 }));
 
   return {
     date,
     ...summaryRes.rows[0],
     top_candidates: topRes.rows,
     upcoming_schedules: schedRes.rows,
+    daily_trend: trendRes.rows,
+    agent_distribution: agentRes.rows,
+    track_distribution: trackRes.rows,
+    score_buckets,
     admin_url: `${publicBaseUrl}/admin`,
   };
 }

@@ -9,6 +9,7 @@ import { WEB_DIR } from "../paths.js";
 import { shortPrompt } from "../services/brief.js";
 import { decrypt, encrypt, generateCode, generateDeviceCode, hashPassword, randomToken, sha256Hex, verifyPassword } from "../services/crypto.js";
 import { generateJobWithAi } from "../services/job-ai.js";
+import { compareCandidatesPairwise } from "../services/pairwise-ranker.js";
 import { renderTemplateHtmlForJob } from "../services/job-page.js";
 import {
   adaptBriefFromTemplate,
@@ -26,7 +27,25 @@ import {
   type JobPageConfig,
 } from "../services/jobs.js";
 import { computePhoneHash, isValidCnPhone, normalizeCandidateName, normalizePhone } from "../services/phone.js";
-import { createResumeParser, normalizeEducation, normalizeWorkYears } from "../services/resume-parser.js";
+import {
+  ALLOWED_EXT_MIME,
+  analyzeSessionResume,
+  backfillMissingAgesFromAttachments,
+  enqueueResumeRetryIfNeeded,
+  INLINE_PREVIEW_MIMES,
+  MAX_ATTACHMENT_BYTES,
+  sanitizeFilename,
+  validateResumeUploadFile,
+  type ResumeAsyncRetryState,
+} from "../services/resume-intake.js";
+import {
+  createResumeParser,
+  normalizeAge,
+  normalizeEducation,
+  normalizeSchool,
+  normalizeWorkYears,
+  type ResumeJobContext,
+} from "../services/resume-parser.js";
 import {
   getAiRoutingConfig,
   getAiSummary,
@@ -63,27 +82,57 @@ import {
   type AdminUser,
 } from "./auth.js";
 import { apiError, clientIp, type AppDeps } from "./context.js";
+import {
+  EFFECTIVE_STAGE_SQL,
+  FUNNEL_STATUSES,
+  REJECT_STAGES,
+  normalizeFunnelStatus,
+  normalizeRejectStage,
+  restoreStageFromReject,
+  toRejectStageFromStatus,
+  type FunnelStatus,
+  type RejectStage,
+} from "../contracts/funnel.js";
 
-const REVIEW_STATUSES = ["new", "invite", "hold", "reject", "hired"] as const;
+const ACCEPTED_PATCH_STATUSES = [
+  ...FUNNEL_STATUSES,
+  "pending_interview",
+  "new",
+  "invite",
+  "hold",
+  "reject",
+] as const;
+
 const PatchBody = z
   .object({
-    status: z.enum(REVIEW_STATUSES).optional(),
+    status: z.enum(ACCEPTED_PATCH_STATUSES).optional(),
+    rejected_stage: z.enum(REJECT_STAGES).optional(),
+    restore: z.boolean().optional(),
     notes: z.string().max(5000).optional(),
     name: z.string().trim().min(1, "姓名不能为空").max(40).optional(),
     phone: z.string().trim().max(40).optional(),
     education: z.string().trim().max(40).optional(),
+    school: z.string().trim().max(80).optional(),
     work_years: z.string().trim().max(24).optional(),
+    age: z.union([z.number().int().min(15).max(80), z.string().trim().max(24), z.null()]).optional(),
+    manual_review_cleared: z.boolean().optional(),
   })
   .refine(
     (v) =>
       v.status !== undefined ||
+      v.restore === true ||
       v.notes !== undefined ||
       v.name !== undefined ||
       v.phone !== undefined ||
       v.education !== undefined ||
-      v.work_years !== undefined,
+      v.school !== undefined ||
+      v.work_years !== undefined ||
+      v.age !== undefined ||
+      v.manual_review_cleared !== undefined,
     "至少需要提供一个更新字段",
   );
+
+const EFFECTIVE_NEEDS_REVIEW_SQL = "(COALESCE(sc.needs_review, false) AND r.manual_review_cleared_at IS NULL)";
 
 const UpdateSettingsBody = z.object({
   interview_mode: z.enum(["open", "resume_first"]),
@@ -237,6 +286,14 @@ const PatchBotBody = z.object({
   calendar_sync_enabled: z.boolean().optional(),
 });
 
+const DEFAULT_OFFLINE_INTERVIEWER_NAME = "管理员";
+
+function isOfflineScheduleLocation(location: string): boolean {
+  const s = location.trim();
+  if (!s) return true;
+  return !/飞书|腾讯|视频|线上|zoom|teams|电话|语音|meeting/i.test(s);
+}
+
 const CreateScheduleBody = z
   .object({
     bot_id: z.number().int().positive().nullable().optional(),
@@ -245,7 +302,7 @@ const CreateScheduleBody = z
     end_at: z.string().datetime({ offset: true }),
     interviewer_name: z.string().trim().max(60).default(""),
     interviewer_open_id: z.string().trim().max(120).optional().or(z.literal("")),
-    location: z.string().trim().max(120).default("飞书视频会议"),
+    location: z.string().trim().max(120).default("线下"),
     notes: z.string().trim().max(1000).default(""),
   })
   .refine((v) => Date.parse(v.end_at) > Date.parse(v.start_at), "结束时间必须晚于开始时间");
@@ -286,35 +343,6 @@ const CodeReleaseBody = z.object({
 });
 
 const STATE_COOKIE = "hire_oauth_state";
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
-
-const ALLOWED_EXT_MIME: Record<string, string> = {
-  ".pdf": "application/pdf",
-  ".doc": "application/msword",
-  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ".md": "text/markdown; charset=utf-8",
-  ".txt": "text/plain; charset=utf-8",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-};
-
-const INLINE_PREVIEW_MIMES = new Set([
-  "application/pdf",
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "text/plain; charset=utf-8",
-  "text/markdown; charset=utf-8",
-  "text/plain",
-  "text/markdown",
-]);
-
-function sanitizeFilename(raw: string): string {
-  const base = path.basename(raw || "resume").replace(/[\u0000-\u001f\u007f/\\]+/g, "_").trim();
-  return (base || "resume").slice(0, 180);
-}
 
 function contentDisposition(filename: string, inline: boolean): string {
   const ascii = filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
@@ -878,6 +906,7 @@ export function adminApi(deps: AppDeps) {
     brief_markdown: z.string().max(40000).optional(),
     brief_version: z.string().trim().max(32).optional(),
     scoring_prompt: z.string().max(8000).optional(),
+    rubric_config: z.record(z.string(), z.unknown()).nullable().optional(),
     page_mode: z.enum(["template", "custom_html"]).optional(),
     page_config: JobPageConfigSchema.optional(),
     custom_page_html: z.string().max(200000).optional(),
@@ -1237,6 +1266,7 @@ export function adminApi(deps: AppDeps) {
            page_mode = $17,
            page_config = $18::jsonb,
            custom_page_html = $19,
+           rubric_config = $21::jsonb,
            updated_by = $20,
            updated_at = now()
        WHERE id = $1
@@ -1262,6 +1292,7 @@ export function adminApi(deps: AppDeps) {
         JSON.stringify(d.page_config !== undefined ? d.page_config : existing.page_config),
         d.custom_page_html ?? existing.custom_page_html,
         actor,
+        d.rubric_config !== undefined ? (d.rubric_config ? JSON.stringify(d.rubric_config) : null) : (existing.rubric_config ? JSON.stringify(existing.rubric_config) : null),
       ],
     );
 
@@ -1553,32 +1584,61 @@ export function adminApi(deps: AppDeps) {
     const rawJob = c.req.query("job")?.trim();
     const jobFilter = rawJob && rawJob !== "all" ? rawJob : null;
 
-    const [summaryRes, statusRes, trendRes, agentRes, trackRes, bucketRes, jobsRes, settings] = await Promise.all([
+    const [summaryRes, statusRes, rejectStageRes, trendRes, agentRes, trackRes, bucketRes, jobsRes, settings] = await Promise.all([
       db.query(
         `SELECT
            (SELECT count(*) FROM submissions sub JOIN sessions s ON s.id = sub.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND sub.received_at > now() - interval '7 days')::int AS week_submitted,
            (SELECT count(*) FROM submissions sub JOIN sessions s ON s.id = sub.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND sub.received_at <= now() - interval '7 days' AND sub.received_at > now() - interval '14 days')::int AS prev_week_submitted,
            (SELECT count(*) FROM submissions sub JOIN sessions s ON s.id = sub.session_id WHERE ($1::text IS NULL OR s.job_id = $1))::int AS total_submitted,
            (SELECT count(*) FROM sessions s WHERE ($1::text IS NULL OR s.job_id = $1) AND (s.source = 'resume_upload' OR EXISTS (SELECT 1 FROM submissions sub WHERE sub.session_id = s.id)))::int AS total_candidates,
-           (SELECT count(*) FROM sessions s WHERE ($1::text IS NULL OR s.job_id = $1) AND s.source = 'resume_upload' AND NOT EXISTS (SELECT 1 FROM submissions sub WHERE sub.session_id = s.id))::int AS resume_pending_count,
+           (SELECT count(*)
+              FROM sessions s
+              LEFT JOIN submissions sub ON sub.session_id = s.id
+              LEFT JOIN reviews r ON r.session_id = s.id
+             WHERE ($1::text IS NULL OR s.job_id = $1)
+               AND (s.source = 'resume_upload' OR sub.session_id IS NOT NULL)
+               AND (${EFFECTIVE_STAGE_SQL}) = 'pending_agent')::int AS resume_pending_count,
            (SELECT round(avg(sc.total))::int FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1)) AS avg_total,
            (SELECT round(avg(sc.ai_points)::numeric, 1)::float FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1)) AS avg_ai,
            (SELECT round(avg(sc.ops_points)::numeric, 1)::float FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1)) AS avg_ops,
            (SELECT round(avg(sc.thinking_points)::numeric, 1)::float FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1)) AS avg_thinking,
            (SELECT count(*) FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND sc.recommendation = '优先约面')::int AS priority,
-           (SELECT count(*) FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND sc.needs_review = true)::int AS needs_review_count,
+           (SELECT count(*) FROM scores sc JOIN sessions s ON s.id = sc.session_id LEFT JOIN reviews r ON r.session_id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND sc.needs_review = true AND r.manual_review_cleared_at IS NULL)::int AS needs_review_count,
            (SELECT count(*) FROM scores sc JOIN sessions s ON s.id = sc.session_id WHERE ($1::text IS NULL OR s.job_id = $1))::int AS scored_count,
-           (SELECT count(*) FROM submissions sub JOIN sessions s ON s.id = sub.session_id LEFT JOIN reviews r ON r.session_id = sub.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND COALESCE(r.status, 'new') = 'new')::int AS pending,
+           (SELECT count(*)
+              FROM sessions s
+              LEFT JOIN submissions sub ON sub.session_id = s.id
+              LEFT JOIN reviews r ON r.session_id = s.id
+             WHERE ($1::text IS NULL OR s.job_id = $1)
+               AND (s.source = 'resume_upload' OR sub.session_id IS NOT NULL)
+               AND (${EFFECTIVE_STAGE_SQL}) = 'agent_done')::int AS pending,
            (SELECT count(*) FROM sessions s WHERE ($1::text IS NULL OR s.job_id = $1) AND s.status <> 'pending_claim')::int AS issued,
-           (SELECT count(*) FROM sessions s WHERE ($1::text IS NULL OR s.job_id = $1) AND s.started_at IS NOT NULL)::int AS started`,
+           (SELECT count(*) FROM sessions s WHERE ($1::text IS NULL OR s.job_id = $1) AND s.started_at IS NOT NULL)::int AS started,
+           (SELECT count(*) FROM sessions s WHERE ($1::text IS NULL OR s.job_id = $1) AND (s.source = 'resume_upload' OR EXISTS (SELECT 1 FROM submissions sub WHERE sub.session_id = s.id)) AND EXISTS (SELECT 1 FROM candidate_attachments ca WHERE ca.session_id = s.id))::int AS resume_attached_count,
+           (SELECT round(avg(s.resume_score))::int FROM sessions s WHERE ($1::text IS NULL OR s.job_id = $1) AND s.resume_score IS NOT NULL) AS avg_resume_score,
+           (SELECT count(*) FROM submissions sub JOIN sessions s ON s.id = sub.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND s.source = 'self_claim')::int AS open_submitted_count,
+           (SELECT count(*) FROM submissions sub JOIN sessions s ON s.id = sub.session_id WHERE ($1::text IS NULL OR s.job_id = $1) AND s.source = 'self_claim' AND EXISTS (SELECT 1 FROM candidate_attachments ca WHERE ca.session_id = s.id))::int AS open_resume_attached_count`,
         [jobFilter],
       ),
-      db.query<{ status: string; count: number }>(
-        `SELECT COALESCE(r.status, 'new') AS status, count(*)::int AS count
-         FROM submissions sub
-         JOIN sessions s ON s.id = sub.session_id
-         LEFT JOIN reviews r ON r.session_id = sub.session_id
+      db.query<{ status: FunnelStatus; count: number }>(
+        `SELECT (${EFFECTIVE_STAGE_SQL}) AS status, count(*)::int AS count
+         FROM sessions s
+         LEFT JOIN submissions sub ON sub.session_id = s.id
+         LEFT JOIN reviews r ON r.session_id = s.id
          WHERE ($1::text IS NULL OR s.job_id = $1)
+           AND (s.source = 'resume_upload' OR sub.session_id IS NOT NULL)
+         GROUP BY 1`,
+        [jobFilter],
+      ),
+      db.query<{ rejected_stage: RejectStage; count: number }>(
+        `SELECT COALESCE(r.rejected_stage, CASE WHEN sub.session_id IS NULL THEN 'resume' ELSE 'agent_done' END) AS rejected_stage,
+                count(*)::int AS count
+         FROM sessions s
+         LEFT JOIN submissions sub ON sub.session_id = s.id
+         JOIN reviews r ON r.session_id = s.id
+         WHERE ($1::text IS NULL OR s.job_id = $1)
+           AND (s.source = 'resume_upload' OR sub.session_id IS NOT NULL)
+           AND r.status = 'rejected'
          GROUP BY 1`,
         [jobFilter],
       ),
@@ -1645,7 +1705,7 @@ export function adminApi(deps: AppDeps) {
          ORDER BY count DESC`,
         [jobFilter],
       ),
-      db.query<{ bucket: string; count: number }>(
+      db.query<{ bucket: string; count: number; advanced: number; rejected: number; pending: number }>(
         `SELECT CASE
                   WHEN sc.total >= 90 THEN '90-100'
                   WHEN sc.total >= 80 THEN '80-89'
@@ -1653,9 +1713,14 @@ export function adminApi(deps: AppDeps) {
                   WHEN sc.total >= 60 THEN '60-69'
                   ELSE '<60'
                 END AS bucket,
-                count(*)::int AS count
+                count(*)::int AS count,
+                count(*) FILTER (WHERE (${EFFECTIVE_STAGE_SQL}) IN ('first_pending', 'first_done', 'second_round', 'hired'))::int AS advanced,
+                count(*) FILTER (WHERE (${EFFECTIVE_STAGE_SQL}) = 'rejected')::int AS rejected,
+                count(*) FILTER (WHERE (${EFFECTIVE_STAGE_SQL}) = 'agent_done')::int AS pending
          FROM scores sc
          JOIN sessions s ON s.id = sc.session_id
+         LEFT JOIN submissions sub ON sub.session_id = s.id
+         LEFT JOIN reviews r ON r.session_id = s.id
          WHERE ($1::text IS NULL OR s.job_id = $1)
          GROUP BY 1`,
         [jobFilter],
@@ -1666,21 +1731,60 @@ export function adminApi(deps: AppDeps) {
       getSystemSettings(db),
     ]);
 
-    const status_counts: Record<string, number> = { new: 0, invite: 0, hold: 0, reject: 0, hired: 0 };
-    for (const row of statusRes.rows) status_counts[row.status] = row.count;
+    const status_counts: Record<FunnelStatus, number> = {
+      pending_agent: 0,
+      agent_done: 0,
+      first_pending: 0,
+      first_done: 0,
+      second_round: 0,
+      hired: 0,
+      rejected: 0,
+    };
+    for (const row of statusRes.rows) {
+      if (row.status in status_counts) status_counts[row.status] = row.count;
+    }
+
+    const rejected_stage_counts: Record<RejectStage, number> = {
+      resume: 0,
+      agent_done: 0,
+      first_pending: 0,
+      first_done: 0,
+      second_round: 0,
+    };
+    for (const row of rejectStageRes.rows) {
+      if (row.rejected_stage in rejected_stage_counts) {
+        rejected_stage_counts[row.rejected_stage] = row.count;
+      }
+    }
+
+    const in_interview_count =
+      status_counts.first_pending + status_counts.first_done + status_counts.second_round;
 
     const bucketOrder = ["90-100", "80-89", "70-79", "60-69", "<60"];
-    const bucketMap = new Map(bucketRes.rows.map((r) => [r.bucket, r.count]));
-    const score_buckets = bucketOrder.map((bucket) => ({ bucket, count: bucketMap.get(bucket) ?? 0 }));
+    const bucketMap = new Map(bucketRes.rows.map((r) => [r.bucket, r]));
+    const score_buckets = bucketOrder.map((bucket) => ({ bucket, count: bucketMap.get(bucket)?.count ?? 0 }));
+    const validity_by_bucket = bucketOrder.map((bucket) => {
+      const r = bucketMap.get(bucket);
+      return {
+        bucket,
+        count: r?.count ?? 0,
+        advanced: r?.advanced ?? 0,
+        rejected: r?.rejected ?? 0,
+        pending: r?.pending ?? 0,
+      };
+    });
 
     return c.json({
       ...summaryRes.rows[0],
       interview_mode: settings.interview_mode,
       status_counts,
+      rejected_stage_counts,
+      in_interview_count,
       daily_trend: trendRes.rows,
       agent_distribution: agentRes.rows,
       track_distribution: trackRes.rows,
       score_buckets,
+      validity_by_bucket,
       jobs: jobsRes.rows,
     });
   });
@@ -1688,7 +1792,8 @@ export function adminApi(deps: AppDeps) {
   app.get("/candidates", async (c) => {
     const rawJob = c.req.query("job")?.trim();
     const jobFilter = rawJob && rawJob !== "all" ? rawJob : null;
-    const status = c.req.query("status");
+    const rawStatus = c.req.query("status")?.trim();
+    const rawRejectedStage = c.req.query("rejected_stage")?.trim();
     const track = c.req.query("track");
     const agent = c.req.query("agent")?.trim();
     const recommendation = c.req.query("recommendation")?.trim();
@@ -1698,17 +1803,29 @@ export function adminApi(deps: AppDeps) {
     const orderBy =
       sort === "newest"
         ? "COALESCE(s.submitted_at, s.issued_at) DESC NULLS LAST, s.id DESC"
-        : sort === "ai_desc"
-          ? "sc.ai_points DESC NULLS LAST, sc.total DESC NULLS LAST, COALESCE(s.submitted_at, s.issued_at) DESC"
-          : sort === "ops_desc"
-            ? "sc.ops_points DESC NULLS LAST, sc.total DESC NULLS LAST, COALESCE(s.submitted_at, s.issued_at) DESC"
-            : "sc.total DESC NULLS FIRST, COALESCE(s.submitted_at, s.issued_at) DESC, s.id DESC";
+        : sort === "composite_desc"
+          ? "COALESCE(sc.composite_score, sc.total) DESC NULLS LAST, sc.total DESC NULLS LAST, COALESCE(s.submitted_at, s.issued_at) DESC"
+          : sort === "ai_desc"
+            ? "sc.ai_points DESC NULLS LAST, sc.total DESC NULLS LAST, COALESCE(s.submitted_at, s.issued_at) DESC"
+            : sort === "ops_desc"
+              ? "sc.ops_points DESC NULLS LAST, sc.total DESC NULLS LAST, COALESCE(s.submitted_at, s.issued_at) DESC"
+              : "sc.total DESC NULLS FIRST, COALESCE(s.submitted_at, s.issued_at) DESC, s.id DESC";
 
-    const statusFilter = status && status !== "all" ? status : null;
+    const statusFilter =
+      !rawStatus || rawStatus === "all"
+        ? null
+        : rawStatus === "in_interview"
+          ? "in_interview"
+          : normalizeFunnelStatus(rawStatus);
+    const rejectedStageFilter =
+      rawRejectedStage && rawRejectedStage !== "all" ? normalizeRejectStage(rawRejectedStage) : null;
 
     const { rows } = await db.query(
-      `SELECT s.id, s.code, s.job_id, COALESCE(j.title, s.job_id) AS job_title, s.name, s.contact_enc, s.education, s.work_years, s.source,
-              s.resume_parse_status, s.claimed_at,
+      `SELECT s.id, s.code, s.job_id, COALESCE(j.title, s.job_id) AS job_title, s.name, s.contact_enc, s.education, s.school, s.work_years, s.age, s.source,
+              s.resume_parse_status, s.resume_score, s.resume_analyzed_at,
+              s.resume_analysis->>'match_level' AS resume_match_level,
+              s.resume_parsed_data->'async_retry' AS resume_async_retry,
+              s.claimed_at,
               s.status AS session_status, s.issued_at, s.started_at, s.submitted_at,
               (sub.session_id IS NOT NULL) AS has_submission,
               sub.channel,
@@ -1718,12 +1835,28 @@ export function adminApi(deps: AppDeps) {
               sub.raw->'candidate'->>'education' AS raw_education,
               sub.raw->'context'->>'summary' AS context_summary,
               sc.total, sc.ai_points, sc.ops_points, sc.thinking_points, sc.base, sc.bonus, sc.recommendation,
-              sc.flags, sc.needs_review, sc.signals->'bonus_tags' AS bonus_tags,
+              sc.scoring_version, sc.composite_score, sc.credibility_penalty, sc.confidence_level,
+              sc.llm_output->>'domain_fit_tier' AS domain_fit_tier,
+              sc.flags, ${EFFECTIVE_NEEDS_REVIEW_SQL} AS needs_review,
+              COALESCE(sc.needs_review, false) AS raw_needs_review,
+              (r.manual_review_cleared_at IS NOT NULL) AS manual_review_cleared,
+              r.manual_review_cleared_at, r.manual_review_cleared_by,
+              sc.signals->'bonus_tags' AS bonus_tags,
               (sc.signals->>'duration_minutes')::int AS duration_minutes,
               (sc.signals->>'skipped')::int AS skipped_count,
               sc.llm_output->>'summary' AS summary,
-              COALESCE(r.status, 'new') AS review_status,
+              (${EFFECTIVE_STAGE_SQL}) AS review_status,
+              CASE WHEN r.status = 'rejected'
+                   THEN COALESCE(r.rejected_stage, CASE WHEN sub.session_id IS NULL THEN 'resume' ELSE 'agent_done' END)
+                   ELSE NULL
+              END AS rejected_stage,
               r.reviewer, r.updated_at AS review_updated_at,
+              (SELECT count(*) FROM interview_schedules isch WHERE isch.session_id = s.id)::int AS schedule_count,
+              (SELECT isch.start_at
+                 FROM interview_schedules isch
+                WHERE isch.session_id = s.id AND isch.end_at >= now()
+                ORDER BY isch.start_at ASC
+                LIMIT 1) AS upcoming_schedule_at,
               CASE WHEN sub.session_id IS NOT NULL
                    THEN jsonb_array_length(COALESCE(sub.raw->'supplements'->'works', '[]'::jsonb))::int
                    ELSE 0
@@ -1731,7 +1864,7 @@ export function adminApi(deps: AppDeps) {
               (SELECT count(*) FROM candidate_attachments ca WHERE ca.session_id = s.id)::int AS attachment_count,
               COALESCE(
                 (SELECT jsonb_agg(
-                   jsonb_build_object('id', ca.id, 'filename', ca.filename, 'mime_type', ca.mime_type, 'size_bytes', ca.size_bytes)
+                   jsonb_build_object('id', ca.id, 'filename', ca.filename, 'mime_type', ca.mime_type, 'size_bytes', ca.size_bytes, 'source', ca.source)
                    ORDER BY ca.created_at DESC, ca.id DESC
                  )
                  FROM candidate_attachments ca WHERE ca.session_id = s.id),
@@ -1745,11 +1878,13 @@ export function adminApi(deps: AppDeps) {
        WHERE (sub.session_id IS NOT NULL OR s.source = 'resume_upload')
          AND ($5::text IS NULL OR s.job_id = $5)
          AND ($1::text IS NULL
-              OR ($1 = 'pending_interview' AND sub.session_id IS NULL)
-              OR ($1 <> 'pending_interview' AND sub.session_id IS NOT NULL AND COALESCE(r.status, 'new') = $1))
+              OR ($1 = 'in_interview' AND (${EFFECTIVE_STAGE_SQL}) IN ('first_pending', 'first_done', 'second_round'))
+              OR ($1 <> 'in_interview' AND (${EFFECTIVE_STAGE_SQL}) = $1))
+         AND ($6::text IS NULL
+              OR (r.status = 'rejected' AND COALESCE(r.rejected_stage, CASE WHEN sub.session_id IS NULL THEN 'resume' ELSE 'agent_done' END) = $6))
          AND ($2::text IS NULL OR COALESCE(sc.llm_output->>'ops_track_confirmed', sub.raw->>'ops_track') = $2)
          AND ($3::text IS NULL OR (sub.session_id IS NOT NULL AND COALESCE(NULLIF(trim(sub.raw->'client'->>'product'), ''), NULLIF(trim(s.client_product), ''), '未知 Agent') = $3))
-         AND ($4::text IS NULL OR ($4 = 'needs_review' AND sc.needs_review = true) OR ($4 <> 'needs_review' AND sc.recommendation = $4))
+         AND ($4::text IS NULL OR ($4 = 'needs_review' AND sc.needs_review = true AND r.manual_review_cleared_at IS NULL) OR ($4 <> 'needs_review' AND sc.recommendation = $4))
        ORDER BY ${orderBy}
        LIMIT 500`,
       [
@@ -1758,6 +1893,7 @@ export function adminApi(deps: AppDeps) {
         agent && agent !== "all" ? agent : null,
         recommendation && recommendation !== "all" ? recommendation : null,
         jobFilter,
+        rejectedStageFilter,
       ],
     );
 
@@ -1770,7 +1906,9 @@ export function adminApi(deps: AppDeps) {
           ...rest,
           phone,
           contact: phone,
+          school: typeof rest.school === "string" ? rest.school : "",
           work_years: typeof rest.work_years === "string" ? rest.work_years : "",
+          age: rest.age != null ? Number(rest.age) : null,
           education: inferEducation(rest.education, raw_education, context_summary, rest.summary),
         };
       })
@@ -1778,11 +1916,15 @@ export function adminApi(deps: AppDeps) {
         if (!needle) return true;
         const atts = Array.isArray(item.attachments) ? (item.attachments as { filename?: string }[]) : [];
         const haystacks = [
+          item.id != null ? String(item.id) : "",
+          item.id != null ? `#${item.id}` : "",
           item.name,
           item.code,
           item.phone,
           item.education,
+          item.school,
           item.work_years,
+          item.age != null ? `${item.age}岁` : "",
           item.client,
           item.summary,
           ...atts.map((a) => a.filename),
@@ -1791,6 +1933,19 @@ export function adminApi(deps: AppDeps) {
       });
 
     return c.json({ items });
+  });
+
+  // ---------- 批量从历史简历与档案中识别/计算并回填候选人年龄 ----------
+  app.post("/candidates/backfill-age", async (c) => {
+    const user = c.get("user");
+    const force = c.req.query("force") === "true" || c.req.query("force") === "1";
+    const result = await backfillMissingAgesFromAttachments(db, { force });
+    await audit(user.name, "candidate_profile", "sessions:backfill_age", {
+      force,
+      scanned: result.scanned,
+      updated: result.updated,
+    });
+    return c.json({ ok: true, ...result });
   });
 
   // ---------- HR 上传简历自动 AI 识别建档 ----------
@@ -1810,11 +1965,26 @@ export function adminApi(deps: AppDeps) {
       if (rawFile.size <= 0) return apiError(c, 422, "VALIDATION_FAILED", "简历文件不能为空");
       if (rawFile.size > MAX_ATTACHMENT_BYTES) return apiError(c, 413, "BAD_REQUEST", "简历文件大小不能超过 10 MB");
 
-      const jobCheck = await db.query<{ code_prefix: string }>("SELECT code_prefix FROM jobs WHERE id = $1", [jobId]);
+      const jobCheck = await db.query<{
+        id: string;
+        title: string;
+        code_prefix: string;
+        summary: string;
+        requirements: string;
+        jd_markdown: string;
+      }>("SELECT id, title, code_prefix, summary, requirements, jd_markdown FROM jobs WHERE id = $1", [jobId]);
       if (!jobCheck.rowCount) {
         return apiError(c, 422, "VALIDATION_FAILED", "所选招聘岗位不存在");
       }
-      const jobCodePrefix = jobCheck.rows[0]?.code_prefix || "GEO";
+      const jobMeta = jobCheck.rows[0]!;
+      const jobCodePrefix = jobMeta.code_prefix || "GEO";
+      const jobContext: ResumeJobContext = {
+        id: jobMeta.id,
+        title: jobMeta.title,
+        summary: jobMeta.summary,
+        requirements: jobMeta.requirements,
+        jd_markdown: jobMeta.jd_markdown,
+      };
 
       const filename = sanitizeFilename(rawFile.name);
       const ext = path.extname(filename).toLowerCase();
@@ -1825,15 +1995,20 @@ export function adminApi(deps: AppDeps) {
 
       const buffer = Buffer.from(await rawFile.arrayBuffer());
       const user = c.get("user");
-      const parsed = await resumeParser.parse({ filename, mimeType: canonicalMime, buffer });
+      const parsed = await resumeParser.parse({ filename, mimeType: canonicalMime, buffer, jobContext });
 
       const cleanName = normalizeCandidateName(parsed.fields.name || "未命名候选人").slice(0, 40) || "未命名候选人";
       const cleanPhone = isValidCnPhone(parsed.fields.phone) ? normalizePhone(parsed.fields.phone) : "";
       const pHash = cleanPhone ? computePhoneHash(config.SESSION_SECRET, cleanPhone) : null;
       const cleanEdu = normalizeEducation(parsed.fields.education);
+      const cleanSchool = normalizeSchool(parsed.fields.school);
       const cleanYears = normalizeWorkYears(parsed.fields.work_years);
+      const cleanAge = normalizeAge(parsed.fields.age);
+      const analysis = parsed.analysis;
+      const resumeScore = analysis?.overall_score ?? null;
+      const analyzedAt = analysis?.analyzed_at ? new Date(analysis.analyzed_at) : new Date();
       const parseMeta = {
-        fields: { name: cleanName, phone: cleanPhone, education: cleanEdu, work_years: cleanYears },
+        fields: { name: cleanName, phone: cleanPhone, education: cleanEdu, school: cleanSchool, work_years: cleanYears, age: cleanAge },
         method: parsed.method,
         model: parsed.model,
         extracted_text_length: parsed.extracted_text_length,
@@ -1841,17 +2016,19 @@ export function adminApi(deps: AppDeps) {
         parsed_at: new Date().toISOString(),
       };
 
-      // 若同一岗位下已有同手机号的候选人记录，自动关联归档并补全学历/工作年限，避免重复建档
+      // 若同一岗位下已有同手机号的候选人记录，自动关联归档并补全学历/学校/经验年限/年龄及简历评分，避免重复建档
       if (pHash) {
         const existingRes = await db.query<{
           id: number;
           code: string;
           name: string;
           education: string;
+          school: string;
           work_years: string;
+          age: number | null;
           status: string;
         }>(
-          `SELECT id, code, name, education, work_years, status
+          `SELECT id, code, name, education, school, work_years, age, status
            FROM sessions
            WHERE job_id = $1 AND phone_hash = $2
            ORDER BY id DESC
@@ -1862,7 +2039,9 @@ export function adminApi(deps: AppDeps) {
         if (existing) {
           const nextName = existing.name && existing.name !== "未命名候选人" ? existing.name : cleanName;
           const nextEdu = cleanEdu || existing.education || "";
+          const nextSchool = cleanSchool || existing.school || "";
           const nextYears = cleanYears || existing.work_years || "";
+          const nextAge = cleanAge ?? (existing.age != null ? Number(existing.age) : null);
 
           const attRow = await withTx(db, async (tx) => {
             const { rows: attRows } = await tx.query(
@@ -1875,20 +2054,52 @@ export function adminApi(deps: AppDeps) {
               `UPDATE sessions
                SET name = $2,
                    education = $3,
-                   work_years = $4,
+                   school = $4,
+                   work_years = $5,
+                   age = $6,
                    source = 'resume_upload',
-                   resume_parse_status = $5,
-                   resume_parsed_data = $6::jsonb
+                   resume_parse_status = $7,
+                   resume_parsed_data = $8::jsonb,
+                   resume_score = $9,
+                   resume_analysis = $10::jsonb,
+                   resume_analyzed_at = $11
                WHERE id = $1`,
-              [existing.id, nextName, nextEdu, nextYears, parsed.status, JSON.stringify(parseMeta)],
+              [
+                existing.id,
+                nextName,
+                nextEdu,
+                nextSchool,
+                nextYears,
+                nextAge,
+                parsed.status,
+                JSON.stringify(parseMeta),
+                resumeScore,
+                analysis ? JSON.stringify(analysis) : null,
+                analyzedAt,
+              ],
             );
             return attRows[0]!;
           });
+          let asyncRetry: ResumeAsyncRetryState | undefined;
+          const responseWarnings = [...parsed.warnings];
+          if (parsed.ai_retryable) {
+            asyncRetry = await enqueueResumeRetryIfNeeded(db, {
+              sessionId: Number(existing.id),
+              attachmentId: Number(attRow.id),
+              lastError: parsed.ai_error,
+              rescoreIfScored: true,
+            }).catch(() => undefined);
+            if (asyncRetry) {
+              responseWarnings.push(`已加入后台异步重试队列（最多自动重试 ${asyncRetry.max_attempts} 次），识别成功后将自动升级为 AI 深度评估`);
+            }
+          }
           await audit(user.name, "resume_intake_match", `session:${existing.id}`, {
             attachment_id: attRow.id,
             filename,
             matched_existing: true,
             parsed_fields: parseMeta.fields,
+            resume_score: resumeScore,
+            ...(asyncRetry ? { async_retry: asyncRetry } : {}),
           });
           return c.json(
             {
@@ -1899,20 +2110,27 @@ export function adminApi(deps: AppDeps) {
                 name: nextName,
                 phone: cleanPhone,
                 education: nextEdu,
+                school: nextSchool,
                 work_years: nextYears,
+                age: nextAge,
                 session_status: existing.status,
                 source: "resume_upload",
                 resume_parse_status: parsed.status,
+                resume_score: resumeScore,
+                resume_analysis: analysis,
+                resume_analyzed_at: analyzedAt.toISOString(),
               },
               attachment: attRow,
               parsed: {
-                fields: { name: nextName, phone: cleanPhone, education: nextEdu, work_years: nextYears },
+                fields: { name: nextName, phone: cleanPhone, education: nextEdu, school: nextSchool, work_years: nextYears, age: nextAge },
+                analysis,
                 status: parsed.status,
                 method: parsed.method,
                 model: parsed.model,
                 token_name: parsed.token_name,
                 failover_used: Boolean(parsed.failover_used),
-                warnings: parsed.warnings,
+                warnings: responseWarnings,
+                ...(asyncRetry ? { async_retry: asyncRetry } : {}),
               },
             },
             201,
@@ -1928,9 +2146,9 @@ export function adminApi(deps: AppDeps) {
           const created = await withTx(db, async (tx) => {
             const { rows: sessRows } = await tx.query<{ id: number; code: string; status: string; issued_at: Date }>(
               `INSERT INTO sessions
-                 (code, job_id, name, contact_enc, phone_hash, education, work_years, source, status,
-                  resume_parse_status, resume_parsed_data, expires_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, 'resume_upload', 'pending_claim', $8, $9::jsonb, $10)
+                 (code, job_id, name, contact_enc, phone_hash, education, school, work_years, age, source, status,
+                  resume_parse_status, resume_parsed_data, resume_score, resume_analysis, resume_analyzed_at, expires_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'resume_upload', 'pending_claim', $10, $11::jsonb, $12, $13::jsonb, $14, $15)
                RETURNING id, code, status, issued_at`,
               [
                 code,
@@ -1939,9 +2157,14 @@ export function adminApi(deps: AppDeps) {
                 encrypt(cleanPhone, config.CONTACT_ENC_KEY),
                 pHash,
                 cleanEdu,
+                cleanSchool,
                 cleanYears,
+                cleanAge,
                 parsed.status,
                 JSON.stringify(parseMeta),
+                resumeScore,
+                analysis ? JSON.stringify(analysis) : null,
+                analyzedAt,
                 expiresAt,
               ],
             );
@@ -1955,12 +2178,28 @@ export function adminApi(deps: AppDeps) {
             return { sess, att: attRows[0]! };
           });
 
+          let asyncRetry: ResumeAsyncRetryState | undefined;
+          const responseWarnings = [...parsed.warnings];
+          if (parsed.ai_retryable) {
+            asyncRetry = await enqueueResumeRetryIfNeeded(db, {
+              sessionId: Number(created.sess.id),
+              attachmentId: Number(created.att.id),
+              lastError: parsed.ai_error,
+              rescoreIfScored: true,
+            }).catch(() => undefined);
+            if (asyncRetry) {
+              responseWarnings.push(`已加入后台异步重试队列（最多自动重试 ${asyncRetry.max_attempts} 次），识别成功后将自动升级为 AI 深度评估`);
+            }
+          }
+
           await audit(user.name, "resume_intake", `session:${created.sess.id}`, {
             attachment_id: created.att.id,
             filename,
             code: created.sess.code,
             parsed_fields: parseMeta.fields,
+            resume_score: resumeScore,
             method: parsed.method,
+            ...(asyncRetry ? { async_retry: asyncRetry } : {}),
           });
 
           return c.json(
@@ -1972,21 +2211,28 @@ export function adminApi(deps: AppDeps) {
                 name: cleanName,
                 phone: cleanPhone,
                 education: cleanEdu,
+                school: cleanSchool,
                 work_years: cleanYears,
+                age: cleanAge,
                 session_status: created.sess.status,
                 source: "resume_upload",
                 resume_parse_status: parsed.status,
+                resume_score: resumeScore,
+                resume_analysis: analysis,
+                resume_analyzed_at: analyzedAt.toISOString(),
                 issued_at: created.sess.issued_at,
               },
               attachment: created.att,
               parsed: {
-                fields: { name: cleanName, phone: cleanPhone, education: cleanEdu, work_years: cleanYears },
+                fields: { name: cleanName, phone: cleanPhone, education: cleanEdu, school: cleanSchool, work_years: cleanYears, age: cleanAge },
+                analysis,
                 status: parsed.status,
                 method: parsed.method,
                 model: parsed.model,
                 token_name: parsed.token_name,
                 failover_used: Boolean(parsed.failover_used),
-                warnings: parsed.warnings,
+                warnings: responseWarnings,
+                ...(asyncRetry ? { async_retry: asyncRetry } : {}),
               },
             },
             201,
@@ -1999,19 +2245,99 @@ export function adminApi(deps: AppDeps) {
     },
   );
 
+  const PairwiseCompareBody = z.object({
+    session_ids: z.array(z.coerce.number().int().positive()).min(2, "请至少勾选 2 位已评分候选人").max(6, "单次最多对比 6 位候选人"),
+  });
+
+  app.post("/candidates/pairwise-compare", async (c) => {
+    const body = PairwiseCompareBody.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return apiError(c, 422, "VALIDATION_FAILED", body.error.issues[0]?.message || "参数不正确");
+    const uniqueIds = [...new Set(body.data.session_ids)];
+    if (uniqueIds.length < 2) return apiError(c, 422, "VALIDATION_FAILED", "请选择至少 2 位不同候选人进行对比");
+
+    const { rows } = await db.query<{
+      id: number;
+      name: string;
+      job_title: string;
+      total: number;
+      composite_score: number | null;
+      resume_score: number | null;
+      llm_output: Record<string, unknown> | null;
+      dimensions: { key: string; label: string; score: number; scale_max?: number; evidence_tier?: string }[];
+      flags: string[];
+      works_count: number;
+    }>(
+      `SELECT s.id, s.name, COALESCE(j.title, s.job_id) AS job_title,
+              sc.total, sc.composite_score, s.resume_score, sc.llm_output, sc.dimensions, sc.flags,
+              jsonb_array_length(COALESCE(sub.raw->'supplements'->'works', '[]'::jsonb))::int AS works_count
+       FROM sessions s
+       JOIN scores sc ON sc.session_id = s.id
+       LEFT JOIN submissions sub ON sub.session_id = s.id
+       LEFT JOIN jobs j ON j.id = s.job_id
+       WHERE s.id = ANY($1::bigint[])`,
+      [uniqueIds],
+    );
+
+    if (rows.length < 2) {
+      return apiError(c, 422, "VALIDATION_FAILED", "所选候选人中已完成 Agent 评分的人数不足 2 位");
+    }
+
+    const inputs = rows.map((r) => {
+      const out = r.llm_output ?? {};
+      return {
+        id: Number(r.id),
+        name: r.name,
+        job_title: r.job_title,
+        total: Number(r.total),
+        composite_score: r.composite_score != null ? Number(r.composite_score) : null,
+        resume_score: r.resume_score != null ? Number(r.resume_score) : null,
+        domain_fit_tier: typeof out.domain_fit_tier === "string" ? out.domain_fit_tier : null,
+        track: typeof out.ops_track_confirmed === "string" ? out.ops_track_confirmed : null,
+        summary: typeof out.summary === "string" ? out.summary : "",
+        highlights: Array.isArray(out.highlights) ? (out.highlights as string[]) : [],
+        concerns: Array.isArray(out.concerns) ? (out.concerns as string[]) : [],
+        flags: Array.isArray(r.flags) ? r.flags : [],
+        works_count: Number(r.works_count || 0),
+        dimensions: Array.isArray(r.dimensions) ? r.dimensions : [],
+      };
+    });
+
+    const result = await compareCandidatesPairwise(db, config, inputs);
+    await audit(c.get("user").name, "pairwise_compare", `sessions:${uniqueIds.join(",")}`, {
+      method: result.method,
+      model: result.model,
+      top_id: result.ranking[0]?.id ?? null,
+    });
+    return c.json(result);
+  });
+
   app.get("/candidates/:id", async (c) => {
     const id = Number(c.req.param("id"));
     if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
     const [candRes, attRes, timelineRes, benchRes, dimBenchRes, schedRes] = await Promise.all([
       db.query(
-        `SELECT s.id, s.code, s.job_id, COALESCE(j.title, s.job_id) AS job_title, s.name, s.education, s.work_years, s.source,
-                s.resume_parse_status, s.resume_parsed_data, s.claimed_at,
+        `SELECT s.id, s.code, s.job_id, COALESCE(j.title, s.job_id) AS job_title, s.name, s.education, s.school, s.work_years, s.age, s.source,
+                s.resume_parse_status, s.resume_parsed_data, s.resume_score, s.resume_analysis, s.resume_analyzed_at, s.claimed_at,
                 s.contact_enc, s.status AS session_status, s.client_product, s.client_model,
                 s.issued_at, s.started_at, s.submitted_at,
                 sub.channel, sub.raw, sub.brief_version, sub.received_at,
                 sc.model, sc.llm_output, sc.dimensions, sc.ai_points, sc.ops_points, sc.thinking_points,
-                sc.base, sc.bonus, sc.total, sc.recommendation, sc.flags, sc.needs_review, sc.signals, sc.scored_at,
-                COALESCE(r.status, 'new') AS review_status, r.notes, r.reviewer, r.updated_at AS review_updated_at,
+                sc.base, sc.bonus, sc.total, sc.recommendation, sc.flags,
+                ${EFFECTIVE_NEEDS_REVIEW_SQL} AS needs_review,
+                COALESCE(sc.needs_review, false) AS raw_needs_review,
+                (r.manual_review_cleared_at IS NOT NULL) AS manual_review_cleared,
+                r.manual_review_cleared_at, r.manual_review_cleared_by,
+                sc.signals, sc.scored_at,
+                sc.scoring_version, sc.composite_score, sc.credibility_penalty, sc.confidence_level,
+                sc.cross_verification, sc.audit_report,
+                (SELECT count(*)::int FROM scores sc2 JOIN sessions s2 ON s2.id = sc2.session_id WHERE s2.job_id = s.job_id) AS cohort_count,
+                (SELECT count(*)::int FROM scores sc2 JOIN sessions s2 ON s2.id = sc2.session_id WHERE s2.job_id = s.job_id AND sc2.total <= sc.total) AS cohort_lte_count,
+                (${EFFECTIVE_STAGE_SQL}) AS review_status,
+                CASE WHEN r.status = 'rejected'
+                     THEN COALESCE(r.rejected_stage, CASE WHEN sub.session_id IS NULL THEN 'resume' ELSE 'agent_done' END)
+                     ELSE NULL
+                END AS rejected_stage,
+                r.notes, r.reviewer, r.updated_at AS review_updated_at,
                 (SELECT last_error FROM tasks t WHERE t.kind = 'score' AND (t.payload->>'session_id')::bigint = s.id
                    ORDER BY t.id DESC LIMIT 1) AS last_error
          FROM sessions s
@@ -2023,7 +2349,7 @@ export function adminApi(deps: AppDeps) {
         [id],
       ),
       db.query(
-        `SELECT id, filename, mime_type, size_bytes, uploaded_by, created_at
+        `SELECT id, filename, mime_type, size_bytes, uploaded_by, source, created_at
          FROM candidate_attachments
          WHERE session_id = $1
          ORDER BY created_at DESC, id DESC`,
@@ -2039,16 +2365,25 @@ export function adminApi(deps: AppDeps) {
       ),
       db.query(
         `SELECT count(*)::int AS count,
-                round(avg(total)::numeric, 1)::float AS avg_total,
-                round(avg(ai_points)::numeric, 1)::float AS avg_ai,
-                round(avg(ops_points)::numeric, 1)::float AS avg_ops,
-                round(avg(thinking_points)::numeric, 1)::float AS avg_thinking
-         FROM scores`,
+                round(avg(sc.total)::numeric, 1)::float AS avg_total,
+                round(avg(sc.ai_points)::numeric, 1)::float AS avg_ai,
+                round(avg(sc.ops_points)::numeric, 1)::float AS avg_ops,
+                round(avg(sc.thinking_points)::numeric, 1)::float AS avg_thinking
+         FROM scores sc
+         JOIN sessions s ON s.id = sc.session_id
+         WHERE sc.scoring_version = COALESCE((SELECT scoring_version FROM scores WHERE session_id = $1), 'v1')
+           AND s.job_id = COALESCE((SELECT job_id FROM sessions WHERE id = $1), s.job_id)`,
+        [id],
       ),
       db.query<{ key: string; avg_score: number }>(
         `SELECT d->>'key' AS key, round(avg((d->>'score')::numeric), 2)::float AS avg_score
-         FROM scores, jsonb_array_elements(dimensions) AS d
+         FROM scores sc
+         JOIN sessions s ON s.id = sc.session_id,
+              jsonb_array_elements(sc.dimensions) AS d
+         WHERE sc.scoring_version = COALESCE((SELECT scoring_version FROM scores WHERE session_id = $1), 'v1')
+           AND s.job_id = COALESCE((SELECT job_id FROM sessions WHERE id = $1), s.job_id)
          GROUP BY 1`,
+        [id],
       ),
       db.query(
         `SELECT isch.*, b.name AS bot_name
@@ -2078,11 +2413,28 @@ export function adminApi(deps: AppDeps) {
       (rest.llm_output as { summary?: string } | null)?.summary,
     );
     const decryptedContact = tryDecrypt(contact_enc);
+    const cohortCount = Number(rest.cohort_count ?? 0);
+    const cohortLte = Number(rest.cohort_lte_count ?? 0);
+    const cohortPercentile =
+      rest.total != null && cohortCount >= 3 ? Math.round((cohortLte / cohortCount) * 100) : null;
 
     return c.json({
       ...rest,
+      scoring_version: rest.scoring_version || "v1",
+      composite_score: rest.composite_score != null ? Number(rest.composite_score) : null,
+      credibility_penalty: rest.credibility_penalty != null ? Number(rest.credibility_penalty) : 0,
+      confidence_level: rest.confidence_level ?? null,
+      cross_verification: rest.cross_verification ?? null,
+      audit_report: rest.audit_report ?? null,
+      cohort_count: cohortCount,
+      cohort_percentile: cohortPercentile,
       education: resolvedEducation,
+      school: typeof rest.school === "string" ? rest.school : "",
       work_years: typeof rest.work_years === "string" ? rest.work_years : "",
+      age: rest.age != null ? Number(rest.age) : null,
+      resume_score: rest.resume_score != null ? Number(rest.resume_score) : null,
+      resume_analysis: rest.resume_analysis ?? null,
+      resume_analyzed_at: rest.resume_analyzed_at ?? null,
       phone: decryptedContact,
       contact: decryptedContact,
       has_submission: Boolean(raw),
@@ -2105,8 +2457,24 @@ export function adminApi(deps: AppDeps) {
       return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "参数不正确");
     }
     const user = c.get("user");
-    const exists = await db.query<{ id: number }>("SELECT id FROM sessions WHERE id = $1", [id]);
-    if (!exists.rowCount) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+    const exists = await db.query<{
+      id: number;
+      has_submission: boolean;
+      current_status: FunnelStatus;
+      current_rejected_stage: RejectStage | null;
+    }>(
+      `SELECT s.id,
+              (sub.session_id IS NOT NULL) AS has_submission,
+              (${EFFECTIVE_STAGE_SQL}) AS current_status,
+              r.rejected_stage AS current_rejected_stage
+       FROM sessions s
+       LEFT JOIN submissions sub ON sub.session_id = s.id
+       LEFT JOIN reviews r ON r.session_id = s.id
+       WHERE s.id = $1`,
+      [id],
+    );
+    const current = exists.rows[0];
+    if (!current) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
 
     const profileDetail: Record<string, unknown> = {};
     const updates: string[] = [];
@@ -2136,11 +2504,28 @@ export function adminApi(deps: AppDeps) {
       updates.push(`education = $${values.length}`);
       profileDetail.education = parsed.data.education;
     }
+    if (parsed.data.school !== undefined) {
+      const cleanSchool = parsed.data.school ? normalizeSchool(parsed.data.school) : "";
+      values.push(cleanSchool);
+      updates.push(`school = $${values.length}`);
+      profileDetail.school = cleanSchool;
+    }
     if (parsed.data.work_years !== undefined) {
       const cleanYears = parsed.data.work_years ? normalizeWorkYears(parsed.data.work_years) : "";
       values.push(cleanYears);
       updates.push(`work_years = $${values.length}`);
       profileDetail.work_years = cleanYears;
+    }
+    if (parsed.data.age !== undefined) {
+      const rawAge = parsed.data.age;
+      const isClearing = rawAge === null || (typeof rawAge === "string" && rawAge.trim() === "");
+      const cleanAge = isClearing ? null : normalizeAge(rawAge);
+      if (!isClearing && cleanAge == null) {
+        return apiError(c, 422, "VALIDATION_FAILED", "请输入有效的年龄（15-80岁）");
+      }
+      values.push(cleanAge);
+      updates.push(`age = $${values.length}`);
+      profileDetail.age = cleanAge;
     }
 
     if (updates.length > 0) {
@@ -2150,21 +2535,113 @@ export function adminApi(deps: AppDeps) {
       await audit(user.name, isEduOnly ? "candidate_education" : "candidate_profile", `session:${id}`, profileDetail);
     }
 
-    if (parsed.data.status !== undefined || parsed.data.notes !== undefined) {
+    let nextStatusOut: FunnelStatus = current.current_status;
+    let nextRejectedStageOut: RejectStage | null = current.current_rejected_stage;
+
+    if (parsed.data.status !== undefined || parsed.data.restore === true || parsed.data.notes !== undefined) {
+      const isStatusChange = parsed.data.status !== undefined || parsed.data.restore === true;
+      let targetStatus: FunnelStatus | null = null;
+      let targetRejectedStage: RejectStage | null | undefined = undefined;
+
+      if (parsed.data.restore === true) {
+        targetStatus = restoreStageFromReject(current.current_rejected_stage, current.has_submission);
+        targetRejectedStage = null;
+      } else if (parsed.data.status !== undefined) {
+        const normalized = normalizeFunnelStatus(parsed.data.status);
+        if (!normalized) {
+          return apiError(c, 422, "VALIDATION_FAILED", "无效的招聘进度状态");
+        }
+        if (normalized === "agent_done" && !current.has_submission) {
+          return apiError(c, 422, "VALIDATION_FAILED", "该候选人尚未完成 Agent 面试，无法设为「已Agent面」");
+        }
+        if (normalized === "pending_agent" && current.has_submission) {
+          return apiError(c, 422, "VALIDATION_FAILED", "该候选人已完成 Agent 面试，无法退回「待Agent面」");
+        }
+        targetStatus = normalized;
+        if (normalized === "rejected") {
+          targetRejectedStage =
+            parsed.data.rejected_stage ??
+            (current.current_status === "rejected" && current.current_rejected_stage
+              ? current.current_rejected_stage
+              : current.current_status === "hired"
+                ? "second_round"
+                : toRejectStageFromStatus(current.current_status));
+        } else {
+          targetRejectedStage = null;
+        }
+      }
+
+      const defaultInsertStatus: FunnelStatus = current.has_submission ? "agent_done" : "pending_agent";
+      const finalStatus = targetStatus ?? current.current_status ?? defaultInsertStatus;
+      const finalRejectedStage =
+        targetRejectedStage !== undefined
+          ? targetRejectedStage
+          : finalStatus === "rejected"
+            ? current.current_rejected_stage
+            : null;
+
       await db.query(
-        `INSERT INTO reviews (session_id, status, notes, reviewer, updated_at)
-         VALUES ($1, COALESCE($2, 'new'), COALESCE($3, ''), $4, now())
+        `INSERT INTO reviews (session_id, status, rejected_stage, notes, reviewer, updated_at)
+         VALUES ($1, $2, $3, COALESCE($4, ''), $5, now())
          ON CONFLICT (session_id) DO UPDATE SET
-           status = COALESCE($2, reviews.status), notes = COALESCE($3, reviews.notes),
-           reviewer = $4, updated_at = now()`,
-        [id, parsed.data.status ?? null, parsed.data.notes ?? null, user.name],
+           status = CASE WHEN $6::boolean THEN $2 ELSE reviews.status END,
+           rejected_stage = CASE WHEN $6::boolean THEN $3 ELSE reviews.rejected_stage END,
+           notes = COALESCE($4, reviews.notes),
+           reviewer = $5,
+           updated_at = now()`,
+        [id, finalStatus, finalRejectedStage, parsed.data.notes ?? null, user.name, isStatusChange],
       );
-      await audit(user.name, parsed.data.status ? "review_status" : "review_notes", `session:${id}`, {
-        ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+
+      nextStatusOut = finalStatus;
+      nextRejectedStageOut = finalRejectedStage;
+
+      await audit(user.name, isStatusChange ? "review_status" : "review_notes", `session:${id}`, {
+        ...(isStatusChange
+          ? {
+              status: finalStatus,
+              previous_status: current.current_status,
+              ...(finalRejectedStage ? { rejected_stage: finalRejectedStage } : {}),
+              ...(parsed.data.restore ? { restored: true } : {}),
+            }
+          : {}),
         ...(parsed.data.notes !== undefined ? { notes: parsed.data.notes } : {}),
       });
     }
-    return c.json({ ok: true });
+
+    let manualReviewOut: {
+      manual_review_cleared?: boolean;
+      manual_review_cleared_at?: string | null;
+      manual_review_cleared_by?: string | null;
+    } = {};
+    if (parsed.data.manual_review_cleared !== undefined) {
+      const clearNow = parsed.data.manual_review_cleared;
+      const defaultInsertStatus: FunnelStatus = current.has_submission ? "agent_done" : "pending_agent";
+      const initStatus = current.current_status ?? defaultInsertStatus;
+      const mrRes = await db.query<{
+        manual_review_cleared_at: string | null;
+        manual_review_cleared_by: string | null;
+      }>(
+        `INSERT INTO reviews (session_id, status, notes, reviewer, manual_review_cleared_at, manual_review_cleared_by, updated_at)
+         VALUES ($1, $2, '', $3, CASE WHEN $4::boolean THEN now() ELSE NULL END, CASE WHEN $4::boolean THEN $3 ELSE NULL END, now())
+         ON CONFLICT (session_id) DO UPDATE SET
+           manual_review_cleared_at = CASE WHEN $4::boolean THEN now() ELSE NULL END,
+           manual_review_cleared_by = CASE WHEN $4::boolean THEN $3 ELSE NULL END,
+           updated_at = now()
+         RETURNING manual_review_cleared_at, manual_review_cleared_by`,
+        [id, initStatus, user.name, clearNow],
+      );
+      const mrRow = mrRes.rows[0];
+      manualReviewOut = {
+        manual_review_cleared: Boolean(mrRow?.manual_review_cleared_at),
+        manual_review_cleared_at: mrRow?.manual_review_cleared_at ?? null,
+        manual_review_cleared_by: mrRow?.manual_review_cleared_by ?? null,
+      };
+      await audit(user.name, clearNow ? "manual_review_confirm" : "manual_review_reopen", `session:${id}`, {
+        cleared: clearNow,
+      });
+    }
+
+    return c.json({ ok: true, status: nextStatusOut, rejected_stage: nextRejectedStageOut, ...manualReviewOut });
   });
 
   app.delete("/candidates/:id", async (c) => {
@@ -2207,73 +2684,169 @@ export function adminApi(deps: AppDeps) {
     async (c) => {
       const id = Number(c.req.param("id"));
       if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
-      const sessRes = await db.query<{ id: number; education: string; work_years: string; phone_hash: string | null }>(
-        "SELECT id, education, work_years, phone_hash FROM sessions WHERE id = $1",
-        [id],
-      );
-      const sess = sessRes.rows[0];
-      if (!sess) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+      const sessRes = await db.query<{ id: number }>("SELECT id FROM sessions WHERE id = $1", [id]);
+      if (!sessRes.rows[0]) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
 
       const body = await c.req.parseBody().catch(() => null);
       const rawFile = body && typeof body === "object" ? (body as Record<string, unknown>).file : null;
       if (!(rawFile instanceof File)) {
         return apiError(c, 422, "VALIDATION_FAILED", "请选择要上传的简历附件文件");
       }
-      if (rawFile.size <= 0) return apiError(c, 422, "VALIDATION_FAILED", "附件文件不能为空");
-      if (rawFile.size > MAX_ATTACHMENT_BYTES) return apiError(c, 413, "BAD_REQUEST", "附件大小不能超过 10 MB");
-
-      const filename = sanitizeFilename(rawFile.name);
-      const ext = path.extname(filename).toLowerCase();
-      const canonicalMime = ALLOWED_EXT_MIME[ext];
-      if (!canonicalMime) {
-        return apiError(c, 422, "VALIDATION_FAILED", "仅支持 PDF、DOC/DOCX、Markdown、TXT、PNG/JPG/WEBP 格式的简历附件");
+      const checked = validateResumeUploadFile(rawFile);
+      if (!checked.ok) {
+        return apiError(c, checked.status, checked.code, checked.message);
       }
+      const { filename, mimeType: canonicalMime } = checked;
       const buffer = Buffer.from(await rawFile.arrayBuffer());
       const user = c.get("user");
       const { rows } = await db.query(
-        `INSERT INTO candidate_attachments (session_id, filename, mime_type, size_bytes, content, uploaded_by)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, filename, mime_type, size_bytes, uploaded_by, created_at`,
+        `INSERT INTO candidate_attachments (session_id, filename, mime_type, size_bytes, content, uploaded_by, source)
+         VALUES ($1, $2, $3, $4, $5, $6, 'admin_upload')
+         RETURNING id, filename, mime_type, size_bytes, uploaded_by, source, created_at`,
         [id, filename, canonicalMime, buffer.length, buffer, user.name],
       );
 
-      // 若候选人尚缺少学历、工作年限或手机号，自动尝试 AI 识别补全空字段（不影响已有字段）
-      let parsedSummary: { fields: { name: string; phone: string; education: string; work_years: string }; method: string } | null = null;
-      if (!sess.education || !sess.work_years || !sess.phone_hash) {
-        try {
-          const parsed = await resumeParser.parse({ filename, mimeType: canonicalMime, buffer });
-          const nextEdu = !sess.education && parsed.fields.education ? normalizeEducation(parsed.fields.education) : null;
-          const nextYears = !sess.work_years && parsed.fields.work_years ? normalizeWorkYears(parsed.fields.work_years) : null;
-          const nextPhone = !sess.phone_hash && isValidCnPhone(parsed.fields.phone) ? normalizePhone(parsed.fields.phone) : null;
-          if (nextEdu || nextYears || nextPhone) {
-            await db.query(
-              `UPDATE sessions
-               SET education = COALESCE($2, education),
-                   work_years = COALESCE($3, work_years),
-                   contact_enc = COALESCE($4, contact_enc),
-                   phone_hash = COALESCE($5, phone_hash),
-                   resume_parse_status = $6
-               WHERE id = $1`,
-              [
-                id,
-                nextEdu,
-                nextYears,
-                nextPhone ? encrypt(nextPhone, config.CONTACT_ENC_KEY) : null,
-                nextPhone ? computePhoneHash(config.SESSION_SECRET, nextPhone) : null,
-                parsed.status,
-              ],
-            );
+      // 自动执行简历解析与多维评分：复用统一服务补全空字段并写入最新简历分析
+      let parsedSummary: {
+        fields: { name: string; phone: string; education: string; school: string; work_years: string; age: number | null };
+        backfilled: string[];
+        analysis: unknown;
+        status: string;
+        method: string;
+        model: string;
+        token_name?: string;
+        failover_used?: boolean;
+        warnings: string[];
+        async_retry?: ResumeAsyncRetryState;
+      } | null = null;
+      try {
+        const res = await analyzeSessionResume(db, config, resumeParser, {
+          sessionId: id,
+          attachmentId: Number(rows[0].id),
+          backfillEmptyOnly: true,
+          allowPhoneBackfill: true,
+          forceOverwriteAnalysis: false,
+        });
+        if (res) {
+          let asyncRetry: ResumeAsyncRetryState | undefined;
+          const warnings = [...res.warnings];
+          if (res.ai_retryable) {
+            asyncRetry = await enqueueResumeRetryIfNeeded(db, {
+              sessionId: id,
+              attachmentId: Number(rows[0].id),
+              lastError: res.ai_error,
+              rescoreIfScored: true,
+            }).catch(() => undefined);
+            if (asyncRetry) {
+              warnings.push(`已加入后台异步重试队列（最多自动重试 ${asyncRetry.max_attempts} 次），识别成功后将自动升级为 AI 深度评估`);
+            }
           }
-          parsedSummary = { fields: parsed.fields, method: parsed.method };
-        } catch {
-          // 补全识别失败不影响附件正常归档
+          parsedSummary = {
+            fields: res.fields,
+            backfilled: res.backfilled,
+            analysis: res.analysis,
+            status: res.status,
+            method: res.method,
+            model: res.model,
+            ...(res.token_name ? { token_name: res.token_name } : {}),
+            failover_used: res.failover_used,
+            warnings,
+            ...(asyncRetry ? { async_retry: asyncRetry } : {}),
+          };
         }
+      } catch {
+        // 解析失败不影响附件正常归档
       }
 
-      await audit(user.name, "attachment_upload", `session:${id}`, { attachment_id: rows[0].id, filename, size_bytes: buffer.length });
+      await audit(user.name, "attachment_upload", `session:${id}`, {
+        attachment_id: rows[0].id,
+        filename,
+        size_bytes: buffer.length,
+        ...(parsedSummary ? { backfilled: parsedSummary.backfilled, resume_score: (parsedSummary.analysis as { overall_score?: number } | null)?.overall_score ?? null } : {}),
+      });
       return c.json({ attachment: rows[0], ...(parsedSummary ? { parsed: parsedSummary } : {}) }, 201);
     },
   );
+
+  /** 对候选人已归档的简历执行一键 AI 重新解析与多维评分 */
+  app.post("/candidates/:id/analyze-resume", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+
+    const body = (await c.req.json().catch(() => ({}))) as { attachment_id?: number; backfill_empty?: boolean } | null;
+    const targetAttId = body?.attachment_id != null && Number.isInteger(Number(body.attachment_id)) ? Number(body.attachment_id) : null;
+    const backfillEmpty = body?.backfill_empty !== false;
+
+    const sessCheck = await db.query<{ id: number; status: string }>(
+      "SELECT id, status FROM sessions WHERE id = $1",
+      [id],
+    );
+    const sessRow = sessCheck.rows[0];
+    if (!sessRow) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+
+    const res = await analyzeSessionResume(db, config, resumeParser, {
+      sessionId: id,
+      attachmentId: targetAttId,
+      backfillEmptyOnly: backfillEmpty,
+      allowPhoneBackfill: backfillEmpty,
+      forceOverwriteAnalysis: true,
+    });
+    if (!res) return apiError(c, 400, "BAD_REQUEST", "该候选人尚未上传简历附件，请先上传简历");
+
+    let asyncRetry: ResumeAsyncRetryState | undefined;
+    let rescoreQueued = false;
+    const warnings = [...res.warnings];
+    if (res.ai_retryable) {
+      asyncRetry = await enqueueResumeRetryIfNeeded(db, {
+        sessionId: id,
+        attachmentId: res.attachmentId,
+        lastError: res.ai_error,
+        rescoreIfScored: true,
+      }).catch(() => undefined);
+      if (asyncRetry) {
+        warnings.push(`已加入后台异步重试队列（最多自动重试 ${asyncRetry.max_attempts} 次），识别成功后将自动升级为 AI 深度评估`);
+      }
+    } else if (res.method === "ai" && (sessRow.status === "scored" || sessRow.status === "scoring")) {
+      const pendingScore = await db.query<{ cnt: number }>(
+        `SELECT count(*)::int AS cnt FROM tasks
+         WHERE kind = 'score' AND done_at IS NULL AND (payload->>'session_id')::bigint = $1`,
+        [id],
+      );
+      if (Number(pendingScore.rows[0]?.cnt ?? 0) === 0) {
+        await enqueue(db, "score", { session_id: id, silent_notify: true });
+        rescoreQueued = true;
+      }
+    }
+
+    const user = c.get("user");
+    await audit(user.name, "resume_analyze", `session:${id}`, {
+      attachment_id: res.attachmentId,
+      filename: res.filename,
+      method: res.method,
+      model: res.model,
+      resume_score: res.analysis?.overall_score ?? null,
+      backfilled: res.backfilled,
+      ...(asyncRetry ? { async_retry: asyncRetry } : {}),
+      ...(rescoreQueued ? { rescore_queued: true } : {}),
+    });
+
+    return c.json({
+      ok: true,
+      attachment_id: res.attachmentId,
+      filename: res.filename,
+      fields: res.fields,
+      backfilled: res.backfilled,
+      analysis: res.analysis,
+      status: res.status,
+      method: res.method,
+      model: res.model,
+      ...(res.token_name ? { token_name: res.token_name } : {}),
+      failover_used: res.failover_used,
+      warnings,
+      ...(asyncRetry ? { async_retry: asyncRetry } : {}),
+      ...(rescoreQueued ? { rescore_queued: true } : {}),
+    });
+  });
 
   app.get("/candidates/:id/attachments/:attId", async (c) => {
     const id = Number(c.req.param("id"));
@@ -2339,6 +2912,33 @@ export function adminApi(deps: AppDeps) {
       }
     }
 
+    const resolvedLocation = d.location.trim() || "线下";
+    const offline = isOfflineScheduleLocation(resolvedLocation);
+    const resolvedInterviewerName = d.interviewer_name.trim() || (offline ? DEFAULT_OFFLINE_INTERVIEWER_NAME : "");
+    let resolvedOpenId = d.interviewer_open_id?.trim() || null;
+
+    if (!resolvedOpenId) {
+      if (resolvedInterviewerName) {
+        const matchedUser = await db.query<{ feishu_open_id: string | null }>(
+          `SELECT feishu_open_id FROM admin_users
+           WHERE status = 'active' AND name = $1 AND COALESCE(feishu_open_id, '') <> ''
+           ORDER BY (role = 'super_admin') DESC, id ASC
+           LIMIT 1`,
+          [resolvedInterviewerName],
+        );
+        resolvedOpenId = matchedUser.rows[0]?.feishu_open_id?.trim() || null;
+      }
+      if (!resolvedOpenId && (offline || resolvedInterviewerName === "管理员" || resolvedInterviewerName === "招聘负责人")) {
+        const superUser = await db.query<{ feishu_open_id: string | null }>(
+          `SELECT feishu_open_id FROM admin_users
+           WHERE status = 'active' AND role = 'super_admin' AND COALESCE(feishu_open_id, '') <> ''
+           ORDER BY id ASC
+           LIMIT 1`,
+        );
+        resolvedOpenId = superUser.rows[0]?.feishu_open_id?.trim() || config.DEFAULT_INTERVIEWER_OPEN_ID || null;
+      }
+    }
+
     const { rows } = await db.query<{ id: number }>(
       `INSERT INTO interview_schedules
          (session_id, bot_id, title, start_at, end_at, interviewer_name, interviewer_open_id, location, notes, created_by)
@@ -2350,22 +2950,31 @@ export function adminApi(deps: AppDeps) {
         d.title,
         d.start_at,
         d.end_at,
-        d.interviewer_name,
-        d.interviewer_open_id || null,
-        d.location,
+        resolvedInterviewerName,
+        resolvedOpenId,
+        resolvedLocation,
         d.notes,
         user.name,
       ],
     );
     const scheduleId = Number(rows[0]!.id);
 
-    // 若候选人尚处于新提交/待定，自动推进到「已约面」
+    // 按当前阶段自动推进：待Agent面/已Agent面 -> 待初试；已初试 -> 复试中；其他阶段保持不变
     await db.query(
-      `INSERT INTO reviews (session_id, status, notes, reviewer, updated_at)
-       VALUES ($1, 'invite', '', $2, now())
+      `INSERT INTO reviews (session_id, status, rejected_stage, notes, reviewer, updated_at)
+       VALUES ($1, 'first_pending', NULL, '', $2, now())
        ON CONFLICT (session_id) DO UPDATE SET
-         status = CASE WHEN reviews.status IN ('new', 'hold') THEN 'invite' ELSE reviews.status END,
-         reviewer = $2, updated_at = now()`,
+         status = CASE
+           WHEN reviews.status IN ('pending_agent', 'agent_done') THEN 'first_pending'
+           WHEN reviews.status = 'first_done' THEN 'second_round'
+           ELSE reviews.status
+         END,
+         rejected_stage = CASE
+           WHEN reviews.status IN ('pending_agent', 'agent_done', 'first_done') THEN NULL
+           ELSE reviews.rejected_stage
+         END,
+         reviewer = $2,
+         updated_at = now()`,
       [id, user.name],
     );
 
