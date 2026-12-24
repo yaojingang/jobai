@@ -53,8 +53,14 @@ export function createApp(deps: AppDeps) {
       mime = TYPES[ext] ?? "application/octet-stream";
       releaseNo = "disk";
     }
-    if (rewriteBaseUrl && deps.config.publicBaseUrl && deps.config.publicBaseUrl !== CANONICAL_HOST) {
-      const text = Buffer.from(body).toString("utf8").replaceAll(CANONICAL_HOST, deps.config.publicBaseUrl);
+    if (rewriteBaseUrl && deps.config.publicBaseUrl) {
+      let text = Buffer.from(body).toString("utf8");
+      if (deps.config.publicBaseUrl !== CANONICAL_HOST) {
+        text = text.replaceAll(CANONICAL_HOST, deps.config.publicBaseUrl);
+      }
+      if (deps.config.publicBaseUrl !== "https://jobai.example.com") {
+        text = text.replaceAll("https://jobai.example.com", deps.config.publicBaseUrl);
+      }
       body = Buffer.from(text, "utf8");
     }
     return c.body(new Uint8Array(body), 200, {
@@ -116,7 +122,10 @@ export function createApp(deps: AppDeps) {
       const preview = c.req.query("preview") === "1" ? await admin.resolveActiveUser(c) : null;
       if (!preview) return c.text("该岗位面试协议暂未开放", 404);
     }
-    const active = await resolveJobBrief(deps.db, deps.brief, job, deps.config.publicBaseUrl).catch(() => deps.brief);
+    const settings = await getSystemSettings(deps.db).catch(() => ({ interview_mode: "open" as const, updated_by: null, updated_at: null }));
+    const active = await resolveJobBrief(deps.db, deps.brief, job, deps.config.publicBaseUrl, {
+      interviewMode: settings.interview_mode,
+    }).catch(() => deps.brief);
     return c.body(active.document, 200, {
       "content-type": "text/markdown; charset=utf-8",
       "cache-control": job && job.status !== "active" ? "private, no-store" : "public, max-age=60",

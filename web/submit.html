@@ -2,41 +2,163 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>提交面试记录 · JobAI 招聘</title>
-<meta name="description" content="粘贴并校验 AI 生成的JobAI GEO 运营初面记录 JSON，一键提交给创始人招聘负责人。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>提交面试记录与简历 · JobAI招聘</title>
+<meta name="description" content="粘贴并校验 AI 生成的JobAI初面记录 JSON，并可同步附带个人简历原件一键提交。">
 <meta name="robots" content="noindex, follow">
 <meta name="theme-color" content="#f5f7fa">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f62fe'/%3E%3Cpath d='M16 7 7 11.5 16 16l9-4.5L16 7zm-9 9.5L16 21l9-4.5m-18 4L16 25l9-4.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/assets/base.css">
 <style>
-  .top { height: 56px; display: flex; align-items: center; max-width: 680px; margin: 0 auto; padding: 0 20px; }
-  .logo { font-weight: 700; font-size: 17px; color: var(--text); }
+  .top { height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 700px; margin: 0 auto; padding: 0 20px; }
+  .logo { font-weight: 700; font-size: 17px; color: var(--text); text-decoration: none; }
   .logo span { color: var(--primary); }
-  main { max-width: 680px; margin: 0 auto; padding: 8px 20px 64px; }
+  .top-back { font-size: 13px; color: var(--muted); font-weight: 500; text-decoration: none; display: inline-flex; align-items: center; min-height: 36px; }
+  .top-back:hover { color: var(--primary); text-decoration: none; }
+  main { max-width: 700px; margin: 0 auto; padding: 8px 20px calc(64px + env(safe-area-inset-bottom, 0px)); }
   .panel { padding: 28px; display: grid; gap: 16px; }
   h1 { font-size: 20px; }
-  label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 6px; }
+  .sub-desc { font-size: 13.5px; color: var(--muted); line-height: 1.6; }
+  label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 6px; font-weight: 500; }
   textarea {
-    width: 100%; min-height: 320px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; resize: vertical;
+    width: 100%; min-height: 280px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; resize: vertical;
     font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; line-height: 1.6; background: #fbfcfd;
+  }
+  .resume-nudge {
+    border: 1px solid #bfd7ff;
+    background: #f3f7ff;
+    border-radius: 12px;
+    padding: 14px 16px;
+    display: grid;
+    gap: 10px;
+  }
+  .resume-nudge-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .resume-nudge-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0b4fd6;
+  }
+  .resume-badge {
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #dbe8ff;
+    color: #0b4fd6;
+  }
+  .resume-nudge-copy {
+    font-size: 13px;
+    color: #334155;
+    line-height: 1.55;
+  }
+  .dropzone {
+    border: 1.5px dashed #9ec2ff;
+    border-radius: 10px;
+    background: #fff;
+    padding: 16px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color .15s ease, background .15s ease;
+    display: grid;
+    gap: 6px;
+    justify-items: center;
+  }
+  .dropzone:hover, .dropzone.is-drag {
+    border-color: var(--primary);
+    background: #f8fbff;
+  }
+  .dropzone-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .dropzone-sub { font-size: 12px; color: var(--muted); }
+  .file-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #fff;
+    border: 1px solid #c7f0dc;
+    font-size: 13px;
+  }
+  .file-chip > div { min-width: 0; flex: 1; }
+  .file-chip strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-chip-meta { color: var(--muted); font-size: 12px; }
+  .file-remove {
+    border: none;
+    background: transparent;
+    color: #c62828;
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 4px 8px;
+    flex-shrink: 0;
+  }
+  .nudge-confirm {
+    display: none;
+    border: 1px solid #fed7aa;
+    background: #fffbeb;
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 13px;
+    color: #7c2d12;
+    gap: 10px;
+  }
+  .nudge-confirm.show { display: grid; }
+  .nudge-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+  .btn-ghost {
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--text);
   }
   .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
   .check { font-size: 13px; min-height: 20px; }
   .check.ok { color: var(--good); }
   .check.err { color: #c62828; }
-  .done { display: none; text-align: center; padding: 56px 28px; }
+  .done { display: none; text-align: center; padding: 48px 28px; }
   .done.show { display: block; }
   .done .mark { width: 56px; height: 56px; margin: 0 auto 18px; border-radius: 50%; background: var(--good-soft); color: var(--good); display: grid; place-items: center; font-size: 26px; }
-  .done p { color: #3b4250; margin-top: 10px; }
+  .done p { color: #3b4250; margin-top: 10px; line-height: 1.65; }
+  .done-extra { margin-top: 20px; padding: 14px 16px; border-radius: 10px; background: #f3f7ff; border: 1px solid #bfd7ff; text-align: left; font-size: 13px; color: #1e3a8a; display: none; gap: 10px; }
+  .done-extra.show { display: grid; }
   .sign { color: var(--muted); margin-top: 18px; font-size: 14px; }
+  .hide { display: none !important; }
+  .sr-only-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  @media (max-width: 640px) {
+    .top { height: 52px; padding: 0 14px; }
+    main { padding: 6px 14px calc(44px + env(safe-area-inset-bottom, 0px)); }
+    .panel { padding: 18px 16px; gap: 14px; }
+    h1 { font-size: 18px; }
+    .input, textarea { font-size: 16px; }
+    textarea { min-height: 200px; padding: 12px; }
+    .resume-nudge { padding: 12px 13px; }
+    .dropzone { padding: 14px 12px; }
+    .row { flex-direction: column; align-items: stretch; gap: 10px; }
+    .row .btn { width: 100%; min-height: 44px; font-size: 14px; }
+    .nudge-actions { flex-direction: column; }
+    .nudge-actions .btn { width: 100%; min-height: 42px; }
+    .done { padding: 32px 18px; }
+    .done-extra .btn { width: 100%; min-height: 44px; }
+  }
 </style>
 </head>
 <body>
-<header class="top"><a class="logo" href="/geo-ops">JobAI<span>·</span>招聘</a></header>
+<header class="top">
+  <a class="logo" href="/geo-ops">JobAI<span>·</span>招聘</a>
+  <a class="top-back" href="/geo-ops">← 返回岗位页</a>
+</header>
 <main>
+  <!-- 模式一：标准粘贴提交（支持同时拖拽上传简历原件） -->
   <section class="card panel" id="form">
-    <h1>提交面试记录</h1>
+    <div>
+      <h1>提交面试记录</h1>
+      <p class="sub-desc" id="formSubDesc">粘贴 AI 生成的面试记录 JSON，并可同步附带个人简历原件一并提交给招聘团队。</p>
+    </div>
     <div>
       <label for="code">面试码</label>
       <input class="input" id="code" placeholder="GEO-XXXXXX" maxlength="14">
@@ -45,36 +167,265 @@
       <label for="json">粘贴 AI 生成的面试记录</label>
       <textarea id="json" spellcheck="false" placeholder='{ "schema": "jobai.interview.v1", ... }'></textarea>
     </div>
+
+    <div class="resume-nudge" id="resumeSection">
+      <div class="resume-nudge-head">
+        <span class="resume-nudge-title">强烈建议附带个人简历或自我介绍文档</span>
+        <span class="resume-badge" id="resumePriorityBadge">附简历将优先评估约面</span>
+      </div>
+      <div class="resume-nudge-copy" id="resumeNudgeCopy">
+        附上个人简历（PDF / Word / 图片 / Markdown）能帮助创始人与 HR 更全面地了解你的项目履历与背景，系统将自动完成多维分析并<strong>优先安排 HR 约面</strong>。
+      </div>
+      <div class="dropzone" id="resumeDropzone" tabindex="0" role="button" aria-label="点击或拖拽上传简历原件">
+        <div class="dropzone-title">点击选择或拖拽简历原件到此处</div>
+        <div class="dropzone-sub">支持 PDF / DOC / DOCX / MD / TXT / PNG / JPG / WEBP，最大 10 MB</div>
+      </div>
+      <input class="sr-only-input" id="resumeFile" type="file" accept=".pdf,.doc,.docx,.md,.txt,.png,.jpg,.jpeg,.webp">
+      <div class="file-chip hide" id="resumeFileChip">
+        <div>
+          <strong id="resumeFileName"></strong>
+          <div class="file-chip-meta" id="resumeFileMeta"></div>
+        </div>
+        <button type="button" class="file-remove" id="resumeFileRemove">移除</button>
+      </div>
+    </div>
+
+    <div class="nudge-confirm" id="skipResumeConfirm">
+      <div><strong>还没有附带个人简历哦：</strong>附上简历能帮助团队更全面了解你的实战经历，HR 也会更优先安排约面。确定暂不附带简历直接提交吗？</div>
+      <div class="nudge-actions">
+        <button type="button" class="btn btn-primary" id="pickResumeNowBtn">现在选一份简历附上</button>
+        <button type="button" class="btn btn-ghost" id="confirmDirectSubmitBtn">暂不附简历，确认直接提交</button>
+      </div>
+    </div>
+
     <div class="row">
       <span class="check" id="check"></span>
-      <button class="btn btn-primary" id="submit" disabled>提交给招聘负责人</button>
+      <button class="btn btn-primary" id="submit" disabled>提交给招聘团队</button>
     </div>
   </section>
 
+  <!-- 模式二：提交后 24 小时专属简历补传（URL 带 ?code=...&rt=...） -->
+  <section class="card panel hide" id="postResumePanel">
+    <div>
+      <h1>补充上传个人简历</h1>
+      <p class="sub-desc">你的 AI 初面记录（面试码 <strong id="postCodeLabel"></strong>）已提交成功。补传简历原件后，系统会自动完成 5 维简历分析与初面交叉评估，<strong>帮助 HR 更优先安排约面</strong>。</p>
+    </div>
+    <div class="resume-nudge">
+      <div class="resume-nudge-head">
+        <span class="resume-nudge-title">上传个人简历或介绍文档</span>
+        <span class="resume-badge">24 小时有效专属通道</span>
+      </div>
+      <div class="dropzone" id="postDropzone" tabindex="0" role="button" aria-label="点击或拖拽补传简历">
+        <div class="dropzone-title">点击选择或拖拽简历文件到此处</div>
+        <div class="dropzone-sub">支持 PDF / DOC / DOCX / MD / TXT / PNG / JPG / WEBP，最大 10 MB</div>
+      </div>
+      <input class="sr-only-input" id="postResumeFile" type="file" accept=".pdf,.doc,.docx,.md,.txt,.png,.jpg,.jpeg,.webp">
+      <div class="file-chip hide" id="postFileChip">
+        <div>
+          <strong id="postFileName"></strong>
+          <div class="file-chip-meta" id="postFileMeta"></div>
+        </div>
+        <button type="button" class="file-remove" id="postFileRemove">移除</button>
+      </div>
+    </div>
+    <div class="row">
+      <span class="check" id="postCheck"></span>
+      <button class="btn btn-primary" id="postSubmitBtn" disabled>上传简历并自动分析</button>
+    </div>
+  </section>
+
+  <!-- 完成页 -->
   <section class="card done" id="done">
     <div class="mark">✓</div>
-    <h1>已收到你的面试记录</h1>
+    <h1 id="doneTitle">已收到你的面试记录</h1>
     <p id="doneMsg">我会在 3 个工作日内看完并联系你。</p>
-    <div class="sign">—— 招聘负责人</div>
+    <div class="done-extra" id="donePostUploadBox">
+      <div><strong>还没上传 PDF/Word 简历原件？</strong>点击下方按钮即可随时补传（24 小时内有效），方便 HR 更全面了解并优先约面：</div>
+      <div><a class="btn btn-primary" id="donePostUploadLink" href="#">立即补传简历原件</a></div>
+    </div>
+    <div class="sign">—— JobAI招聘团队</div>
   </section>
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
-  if (params.get("code")) $("code").value = params.get("code").toUpperCase();
+  const initialCode = (params.get("code") || "").trim().toUpperCase();
+  const resumeToken = (params.get("rt") || "").trim();
+  if (initialCode) $("code").value = initialCode;
+
+  const ALLOWED_EXT = new Set([".pdf", ".doc", ".docx", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp"]);
+  const MAX_BYTES = 10 * 1024 * 1024;
+
   let payload = null;
+  let selectedFile = null;
+  let postFile = null;
+  let sessionMeta = { interview_mode: "open", has_resume: false, attachment_count: 0, status: "" };
+  let skipConfirmArmed = false;
+
+  function fmtBytes(n) {
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
+  function validateFile(file) {
+    if (!file) return "请选择文件";
+    const m = /\.[^.]+$/.exec(file.name || "");
+    const ext = m ? m[0].toLowerCase() : "";
+    if (!ALLOWED_EXT.has(ext)) return "仅支持 PDF / DOC / DOCX / MD / TXT / PNG / JPG / WEBP 格式";
+    if (file.size <= 0) return "文件内容为空";
+    if (file.size > MAX_BYTES) return `文件大小不能超过 10 MB（当前 ${fmtBytes(file.size)}）`;
+    return "";
+  }
+
+  function bindDropzone(zoneEl, inputEl, onSelect) {
+    zoneEl.addEventListener("click", () => inputEl.click());
+    zoneEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inputEl.click(); }
+    });
+    zoneEl.addEventListener("dragover", (e) => { e.preventDefault(); zoneEl.classList.add("is-drag"); });
+    zoneEl.addEventListener("dragleave", () => zoneEl.classList.remove("is-drag"));
+    zoneEl.addEventListener("drop", (e) => {
+      e.preventDefault();
+      zoneEl.classList.remove("is-drag");
+      const f = e.dataTransfer?.files?.[0];
+      if (f) onSelect(f);
+    });
+    inputEl.addEventListener("change", () => {
+      const f = inputEl.files?.[0];
+      if (f) onSelect(f);
+      inputEl.value = "";
+    });
+  }
+
+  function setCheck(el, msg, cls) {
+    el.textContent = msg;
+    el.className = "check" + (cls ? " " + cls : "");
+  }
+
+  function renderSelectedFile() {
+    if (selectedFile) {
+      $("resumeFileName").textContent = selectedFile.name;
+      $("resumeFileMeta").textContent = fmtBytes(selectedFile.size) + " · 将与面试记录一并提交并自动分析";
+      $("resumeFileChip").classList.remove("hide");
+      $("skipResumeConfirm").classList.remove("show");
+      skipConfirmArmed = false;
+    } else {
+      $("resumeFileChip").classList.add("hide");
+    }
+    validate();
+  }
+
+  function renderPostFile() {
+    if (postFile) {
+      $("postFileName").textContent = postFile.name;
+      $("postFileMeta").textContent = fmtBytes(postFile.size) + " · 上传后自动完成 AI 简历多维分析";
+      $("postFileChip").classList.remove("hide");
+      $("postSubmitBtn").disabled = false;
+      setCheck($("postCheck"), "已选择简历文件，点击右侧按钮立即上传", "ok");
+    } else {
+      $("postFileChip").classList.add("hide");
+      $("postSubmitBtn").disabled = true;
+    }
+  }
+
+  const OPEN_NUDGE_COPY_HTML =
+    "附上个人简历（PDF / Word / 图片 / Markdown）能帮助创始人与 HR 更全面地了解你的项目履历与背景，系统将自动完成多维分析并<strong>优先安排 HR 约面</strong>。";
+
+  async function refreshSessionMeta(code) {
+    if (!/^[A-Z]{2,6}-[A-Z0-9]{6}$/.test(code)) return;
+    try {
+      const qs = resumeToken ? `?rt=${encodeURIComponent(resumeToken)}` : "";
+      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(code)}/status${qs}`);
+      if (!res.ok) {
+        if (resumeToken) {
+          enterPostResumeMode(code, { can_upload_resume: false });
+          setCheck($("postCheck"), "面试码不存在或补传链接无效，请核对链接或联系 HR", "err");
+        }
+        return;
+      }
+      const data = await res.json();
+      sessionMeta = data;
+      if (resumeToken && data.status === "submitted") {
+        enterPostResumeMode(code, data);
+        return;
+      }
+      if (data.interview_mode === "resume_first" || data.has_resume) {
+        $("resumePriorityBadge").textContent = "已登记简历（可选补充）";
+        $("resumeNudgeCopy").textContent = "系统检测到你已有登记过的简历记录；如需更新最新简历，仍可在此拖拽上传。";
+      } else {
+        $("resumePriorityBadge").textContent = "附简历将优先评估约面";
+        $("resumeNudgeCopy").innerHTML = OPEN_NUDGE_COPY_HTML;
+      }
+    } catch {
+      if (resumeToken) {
+        enterPostResumeMode(code, { can_upload_resume: false });
+        setCheck($("postCheck"), "网络异常，无法校验补传链接状态，请刷新重试", "err");
+      }
+    }
+  }
+
+  function enterPostResumeMode(code, statusData) {
+    $("form").classList.add("hide");
+    $("postResumePanel").classList.remove("hide");
+    $("postCodeLabel").textContent = code;
+    if (!statusData.can_upload_resume) {
+      $("postDropzone").classList.add("hide");
+      $("postSubmitBtn").disabled = true;
+      setCheck($("postCheck"), "补传链接已失效或已达附件上限（最多 3 份），如需更新请联系 HR 协助上传", "err");
+    }
+  }
+
+  bindDropzone($("resumeDropzone"), $("resumeFile"), (f) => {
+    const err = validateFile(f);
+    if (err) return setCheck($("check"), err, "err");
+    selectedFile = f;
+    renderSelectedFile();
+  });
+  $("resumeFileRemove").addEventListener("click", () => {
+    selectedFile = null;
+    renderSelectedFile();
+  });
+
+  bindDropzone($("postDropzone"), $("postResumeFile"), (f) => {
+    const err = validateFile(f);
+    if (err) return setCheck($("postCheck"), err, "err");
+    postFile = f;
+    renderPostFile();
+  });
+  $("postFileRemove").addEventListener("click", () => {
+    postFile = null;
+    renderPostFile();
+    setCheck($("postCheck"), "", "");
+  });
 
   function extract(text) {
     const m = text.match(/\{[\s\S]*\}/);
     return m ? m[0] : text;
   }
   function fail(msg) {
-    $("check").textContent = msg; $("check").className = "check err"; $("submit").disabled = true; payload = null;
+    setCheck($("check"), msg, "err");
+    $("submit").disabled = true;
+    payload = null;
+  }
+
+  function hasResumeContentInPayload(data) {
+    return Boolean(
+      data?.resume &&
+      ((typeof data.resume.content === "string" && data.resume.content.trim().length >= 10) ||
+        data.resume.attachment_id ||
+        data.resume.status === "already_on_file"),
+    );
   }
 
   function validate() {
     const raw = $("json").value.trim();
-    if (!raw) { $("check").textContent = ""; $("check").className = "check"; $("submit").disabled = true; return; }
+    if (!raw) {
+      setCheck($("check"), "", "");
+      $("submit").disabled = true;
+      payload = null;
+      return;
+    }
     let data;
     try { data = JSON.parse(extract(raw)); }
     catch { return fail("没有识别到完整的 JSON，请把 AI 输出的代码块整段复制过来"); }
@@ -83,40 +434,136 @@
     if (!/^[A-Z]{2,6}-[A-Z0-9]{6}$/.test(data.code || "")) return fail("code 字段格式不对");
     if (code && data.code !== code) return fail("记录里的面试码与上方不一致");
     if (!Array.isArray(data.qa) || data.qa.length !== 10) return fail("qa 需要包含 10 个问答，当前 " + (data.qa?.length ?? 0) + " 个");
-    const missing = data.qa.findIndex(q => !q.question || (q.status !== "skipped" && !q.answer));
+    const missing = data.qa.findIndex((q) => !q.question || (q.status !== "skipped" && !q.answer));
     if (missing > -1) return fail(`第 ${missing + 1} 题缺少问题或回答`);
     if (!data.candidate?.name || !data.candidate?.contact) return fail("缺少称呼或联系方式");
     if (data.confirmed_by_candidate !== true) return fail("记录还没有经过你确认，请让 AI 先给你预览");
-    if (!code) $("code").value = data.code;
+    if (!code) {
+      $("code").value = data.code;
+      refreshSessionMeta(data.code);
+    }
     payload = data;
-    $("check").textContent = `格式正确：${data.candidate.name}，10 个问答，${data.supplements?.works?.length || 0} 个作品`;
-    $("check").className = "check ok";
+    const resumeTag = selectedFile
+      ? `，附简历原件「${selectedFile.name}」`
+      : hasResumeContentInPayload(data)
+        ? "，含 AI 整理文本简历"
+        : "";
+    const transcriptTag = Array.isArray(data.transcript) && data.transcript.length ? `，${data.transcript.length} 条对话记录` : "";
+    setCheck(
+      $("check"),
+      `格式正确：${data.candidate.name}，10 个问答，${data.supplements?.works?.length || 0} 个作品${resumeTag}${transcriptTag}`,
+      "ok",
+    );
     $("submit").disabled = false;
   }
 
-  $("json").addEventListener("input", validate);
-  $("code").addEventListener("input", validate);
-  $("submit").addEventListener("click", async () => {
+  async function doSubmit() {
     if (!payload) return;
     $("submit").disabled = true;
+    $("skipResumeConfirm").classList.remove("show");
     try {
-      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(payload.code)}/submission`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-submit-via": "paste" },
-        body: JSON.stringify(payload),
-      });
+      let res;
+      if (selectedFile) {
+        const fd = new FormData();
+        fd.append("submission", JSON.stringify(payload));
+        fd.append("resume", selectedFile, selectedFile.name);
+        res = await fetch(`/api/v1/sessions/${encodeURIComponent(payload.code)}/submission`, {
+          method: "POST",
+          headers: { "x-submit-via": "paste" },
+          body: fd,
+        });
+      } else {
+        res = await fetch(`/api/v1/sessions/${encodeURIComponent(payload.code)}/submission`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-submit-via": "paste" },
+          body: JSON.stringify(payload),
+        });
+      }
       const data = await res.json();
       if (!res.ok) {
-        const detail = (data.error?.details || []).map(d => `${d.path} ${d.message}`).slice(0, 3).join("；");
+        const detail = (data.error?.details || []).map((d) => `${d.path} ${d.message}`).slice(0, 3).join("；");
         throw new Error((data.error?.message || "提交失败") + (detail ? `：${detail}` : ""));
       }
-      $("form").style.display = "none";
+      $("form").classList.add("hide");
+      $("doneTitle").textContent = data.resume_received ? "已收到你的面试记录与简历" : "已收到你的面试记录";
+      $("doneMsg").textContent = data.message || "我会在 3 个工作日内看完并联系你。";
+      if (data.resume_upload_url && !selectedFile) {
+        $("donePostUploadLink").href = data.resume_upload_url;
+        $("donePostUploadBox").classList.add("show");
+      }
       $("done").classList.add("show");
     } catch (err) {
-      fail(err.message);
+      // 保留 payload 以便候选人在网络抖动后直接点击重试，避免把 payload 置空导致按钮失效
+      setCheck($("check"), err.message || "提交失败，请稍后重试", "err");
       $("submit").disabled = false;
     }
+  }
+
+  $("json").addEventListener("input", validate);
+  $("code").addEventListener("input", () => {
+    skipConfirmArmed = false;
+    $("skipResumeConfirm").classList.remove("show");
+    validate();
+    const code = $("code").value.trim().toUpperCase();
+    if (/^[A-Z]{2,6}-[A-Z0-9]{6}$/.test(code)) refreshSessionMeta(code);
   });
+
+  $("submit").addEventListener("click", () => {
+    if (!payload) return;
+    const shouldNudge =
+      sessionMeta.interview_mode === "open" &&
+      !sessionMeta.has_resume &&
+      !selectedFile &&
+      !hasResumeContentInPayload(payload) &&
+      !skipConfirmArmed;
+    if (shouldNudge) {
+      skipConfirmArmed = true;
+      $("skipResumeConfirm").classList.add("show");
+      $("skipResumeConfirm").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return;
+    }
+    doSubmit();
+  });
+
+  $("pickResumeNowBtn").addEventListener("click", () => {
+    $("resumeFile").click();
+  });
+  $("confirmDirectSubmitBtn").addEventListener("click", () => {
+    doSubmit();
+  });
+
+  $("postSubmitBtn").addEventListener("click", async () => {
+    if (!postFile || !initialCode || !resumeToken) return;
+    $("postSubmitBtn").disabled = true;
+    setCheck($("postCheck"), "正在上传简历并触发 AI 自动分析…", "");
+    try {
+      const fd = new FormData();
+      fd.append("file", postFile, postFile.name);
+      const res = await fetch(`/api/v1/sessions/${encodeURIComponent(initialCode)}/resume`, {
+        method: "POST",
+        headers: { "x-submit-via": "paste", "x-resume-token": resumeToken },
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || "上传失败");
+      $("postResumePanel").classList.add("hide");
+      $("doneTitle").textContent = "已收到你的个人简历";
+      $("doneMsg").textContent = `简历「${data.attachment?.filename || postFile.name}」已归档，系统正在自动完成多维简历分析并与初面记录交叉评估，HR 将优先安排约面。`;
+      $("done").classList.add("show");
+    } catch (err) {
+      setCheck($("postCheck"), err.message || "上传失败，请稍后重试", "err");
+      $("postSubmitBtn").disabled = false;
+    }
+  });
+
+  if (initialCode) {
+    if (resumeToken) {
+      $("form").classList.add("hide");
+      $("postResumePanel").classList.remove("hide");
+      $("postCodeLabel").textContent = initialCode;
+    }
+    refreshSessionMeta(initialCode);
+  }
 </script>
 </body>
 </html>

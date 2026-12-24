@@ -2,22 +2,169 @@
   const $ = (id) => document.getElementById(id);
 
   const TRACK = { content_growth: "内容增长", project: "项目管理", data: "数据分析" };
-  const STATUS = { new: "新提交", invite: "已约面", hold: "待定", reject: "暂不推进", hired: "已录用" };
-  const STATUS_TAG = { new: "tag-blue", invite: "tag-good", hold: "tag-warn", reject: "tag-red", hired: "tag-purple" };
+  const STATUS = {
+    pending_agent: "待Agent面",
+    agent_done: "已Agent面",
+    first_pending: "待初试",
+    first_done: "已初试",
+    second_round: "复试中",
+    hired: "已录用",
+    rejected: "暂不推进",
+    // legacy display fallbacks
+    new: "已Agent面",
+    invite: "待初试",
+    hold: "已Agent面",
+    reject: "暂不推进",
+    in_interview: "面试推进中",
+  };
+  const STATUS_TAG = {
+    pending_agent: "tag-warn",
+    agent_done: "tag-blue",
+    first_pending: "tag-good",
+    first_done: "tag-teal",
+    second_round: "tag-indigo",
+    hired: "tag-purple",
+    rejected: "tag-red",
+  };
+  const REJECT_STAGE = {
+    resume: "简历Pass",
+    agent_done: "Agent面Pass",
+    first_pending: "初试前Pass",
+    first_done: "初试Pass",
+    second_round: "复试Pass",
+  };
+  const STAGE_SELECT_OPTIONS = [
+    { value: "pending_agent", label: "待Agent面" },
+    { value: "agent_done", label: "已Agent面" },
+    { value: "first_pending", label: "待初试" },
+    { value: "first_done", label: "已初试" },
+    { value: "second_round", label: "复试中" },
+    { value: "hired", label: "已录用" },
+    { value: "rejected", label: "暂不推进" },
+  ];
+  const getEffectiveStatus = (c) => {
+    const raw = c?.review_status;
+    if (raw === "rejected" || raw === "reject") return "rejected";
+    if (raw === "first_pending" || raw === "invite") return "first_pending";
+    if (raw === "first_done") return "first_done";
+    if (raw === "second_round") return "second_round";
+    if (raw === "hired") return "hired";
+    if (raw === "agent_done" || raw === "new" || raw === "hold") return c?.has_submission === false ? "pending_agent" : "agent_done";
+    if (raw === "pending_agent") return c?.has_submission ? "agent_done" : "pending_agent";
+    return c?.has_submission === false ? "pending_agent" : "agent_done";
+  };
+  const getRejectStageKey = (c) => {
+    if (c?.rejected_stage && REJECT_STAGE[c.rejected_stage]) return c.rejected_stage;
+    return c?.has_submission === false ? "resume" : "agent_done";
+  };
+  const hasUpcomingSchedule = (c) => {
+    if (c?.upcoming_schedule_at) return true;
+    if (Array.isArray(c?.schedules)) {
+      const now = Date.now();
+      return c.schedules.some((sc) => sc?.end_at && Date.parse(sc.end_at) >= now);
+    }
+    return false;
+  };
+  const formatCandidateStageText = (c) => {
+    const st = getEffectiveStatus(c);
+    if (st === "rejected") return REJECT_STAGE[getRejectStageKey(c)] || "暂不推进";
+    if (st === "pending_agent") {
+      if (c?.session_status === "started") return "Agent面中";
+      if (c?.session_status === "issued") return "已领码";
+      return "待领码";
+    }
+    if (st === "first_pending") {
+      return hasUpcomingSchedule(c) ? "已约初试" : "待初试";
+    }
+    if (st === "second_round") {
+      return hasUpcomingSchedule(c) ? "已约复试" : "复试中";
+    }
+    return STATUS[st] || st;
+  };
+  const renderCandidateStageBadge = (c, opts = {}) => {
+    const st = getEffectiveStatus(c);
+    if (st === "rejected") {
+      const rKey = getRejectStageKey(c);
+      const lbl = REJECT_STAGE[rKey] || "暂不推进";
+      return `<span class="tag tag-red" title="暂不推进 · 淘汰环节：${esc(lbl)}">${opts.withPrefix ? `暂不推进 · ${esc(lbl)}` : esc(lbl)}</span>`;
+    }
+    if (st === "pending_agent") {
+      if (c?.session_status === "started") return `<span class="tag tag-blue">Agent面中</span>`;
+      if (c?.session_status === "issued") return `<span class="tag tag-purple">已领码</span>`;
+      return `<span class="tag tag-warn">待领码</span>`;
+    }
+    const label = formatCandidateStageText(c);
+    return `<span class="tag ${STATUS_TAG[st] || ""}">${esc(label)}</span>`;
+  };
+  const getRestoreStageLabel = (c) => {
+    const rKey = getRejectStageKey(c);
+    if (rKey === "resume") return c?.has_submission ? "已Agent面" : "待Agent面";
+    return STATUS[rKey] || "原环节";
+  };
   const CHANNEL = { http: "HTTP", mcp: "MCP", paste: "粘贴" };
   const FLAG = {
     paste: "粘贴提交",
     nonce_mismatch: "会话校验不符",
     fast_answers: "答题过快",
+    impossible_typing_speed: "物理速率异常",
+    ai_rewrite_drift: "AI 扩写漂移",
     prompt_injection: "疑似诱导评分",
+    prompt_injection_attempt: "审计拦截注入",
     many_skipped: "跳题较多",
     short_session: "用时过短",
     track_changed: "方向已校正",
     generic_answers: "回答空泛",
     inconsistent: "前后矛盾",
+    resume_mismatch: "简历与自述不符",
+    critical_resume_conflict: "严重履历冲突",
     exaggerated_numbers: "数字存疑",
     possible_ai_written: "疑似 AI 代写",
     missing_case: "缺少案例",
+    hypothetical_only: "假设性回答",
+    we_trap: "归因模糊(We陷阱)",
+    audit_skipped: "审计降级跳过",
+  };
+  const EVIDENCE_TIER_BADGE = {
+    E3_artifact: { label: "E3 工件实证", cls: "tag-good" },
+    E3_falsifiable: { label: "E3 细节实证", cls: "tag-blue" },
+    E2: { label: "E2 行为证据", cls: "" },
+    E1: { label: "E1 弱证/假设", cls: "tag-warn" },
+    E0: { label: "E0 缺失/矛盾", cls: "tag-red" },
+  };
+  const DOMAIN_TIER_LABEL = {
+    T1: "T1 流量生态强相关",
+    T2: "T2 较强迁移相关",
+    T3: "T3 跨界弱相关",
+  };
+  const CONFIDENCE_BADGE = {
+    high: { label: "高置信", cls: "tag-good" },
+    medium: { label: "中置信", cls: "tag-blue" },
+    low: { label: "低置信·待补证", cls: "tag-warn" },
+  };
+  const CROSS_STATUS_META = {
+    verified: { label: "一致核验", cls: "tag-good" },
+    minor_gap: { label: "轻微出入", cls: "tag-warn" },
+    conflict: { label: "明显冲突", cls: "tag-red" },
+    unverifiable: { label: "暂无法核验", cls: "" },
+  };
+  const modulesForRecord = (c) => {
+    const outMax = c?.llm_output?.module_max;
+    const isV2 = c?.scoring_version && String(c.scoring_version).startsWith("v2");
+    const maxAi = Number(outMax?.ai ?? (isV2 ? 40 : 50));
+    const maxOps = Number(outMax?.ops ?? (isV2 ? 42 : 30));
+    const maxTh = Number(outMax?.thinking ?? (isV2 ? 18 : 20));
+    return [
+      { key: "ai", label: isV2 ? "AI 实战与工作流" : "AI 应用能力", max: maxAi, field: "ai_points", bench: "avg_ai", color: "#0f62fe", fillCls: "f-ai" },
+      { key: "ops", label: isV2 ? "岗位专业与流量业务" : "运营能力", max: maxOps, field: "ops_points", bench: "avg_ops", color: "#0e9f6e", fillCls: "f-ops" },
+      { key: "thinking", label: isV2 ? "认知迁移与真实表达" : "思考与适应", max: maxTh, field: "thinking_points", bench: "avg_thinking", color: "#7c5cfc", fillCls: "f-th" },
+    ];
+  };
+  const ATT_SOURCE_LABEL = {
+    admin_upload: "HR 上传",
+    candidate_ai_file: "AI 提交原件",
+    candidate_ai_text: "AI 整理简历",
+    candidate_submit_page: "提交页上传",
+    candidate_post_upload: "提交后补传",
   };
   const SLOT_V1 = {
     Q1: "案例真实性", Q2: "替代劳动比例", Q3: "工具化程度", Q4: "拆解思路", Q5: "迭代与优化",
@@ -56,8 +203,11 @@
     ai_token_delete: "删除 AI 模型 Token",
     ai_token_reorder: "调整模型切换优先级",
     ai_routing_update: "更新智能切换策略",
+    resume_analyze: "AI 简历多维评估",
     interview_schedule: "安排面试并同步飞书日历",
     interview_schedule_delete: "取消面试日程",
+    manual_review_confirm: "完成人工复核",
+    manual_review_reopen: "恢复需人工复核",
   };
   const ROLE_LABEL = { super_admin: "超级管理员", hr: "HR 岗位" };
   const SYNC_STATUS = {
@@ -136,13 +286,178 @@
   function renderWorkYearsPill(years) {
     const v = String(years || "").trim();
     if (!v) return `<span class="work-years-pill is-empty">年限未填</span>`;
-    return `<span class="work-years-pill" title="工作年限：${esc(v)}">${esc(v)}</span>`;
+    return `<span class="work-years-pill" title="经验年限：${esc(v)}">${esc(v)}</span>`;
+  }
+
+  function renderSchoolPill(school) {
+    const v = String(school || "").trim();
+    if (!v) return `<span class="school-pill is-empty">院校未填</span>`;
+    return `<span class="school-pill" title="毕业院校：${esc(v)}">${esc(v)}</span>`;
+  }
+
+  function formatAgeText(age) {
+    const n = Number(age);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    return `${Math.round(n)}岁`;
+  }
+
+  function renderAgeCell(age) {
+    const txt = formatAgeText(age);
+    if (!txt) return `<span class="age-val is-empty" title="未识别到年龄，可在详情页补充">–</span>`;
+    return `<span class="age-val tabular" title="年龄：${esc(txt)}">${esc(txt)}</span>`;
+  }
+
+  function renderAgePill(age) {
+    const txt = formatAgeText(age);
+    if (!txt) return "";
+    return `<span class="age-pill tabular" title="年龄：${esc(txt)}">${esc(txt)}</span>`;
+  }
+
+  const RESUME_DIM_COLOR = {
+    role_match: "#0F62FE",
+    experience_depth: "#129B6B",
+    ai_digital_literacy: "#6941C6",
+    education_potential: "#0891B2",
+    resume_quality: "#D97706",
+  };
+  const RESUME_DIM_SHORT = {
+    role_match: "岗位匹配",
+    experience_depth: "项目实战",
+    ai_digital_literacy: "AI与数据",
+    education_potential: "背景潜力",
+    resume_quality: "简历表达",
+  };
+  const resumeMatchTagCls = (level) =>
+    level === "高度匹配" ? "tag-good" : level === "较匹配" ? "tag-blue" : level === "一般匹配" ? "tag-warn" : "tag-red";
+  const resumeGradeCls = (grade) => {
+    const g = String(grade || "").toUpperCase();
+    return g === "S" ? "grade-s" : g === "A" ? "grade-a" : g === "B" ? "grade-b" : "grade-c";
+  };
+
+  const SCAN_STEPS = [
+    { key: "read", label: "读取文档正文" },
+    { key: "extract", label: "提取 6 项档案" },
+    { key: "score", label: "多维分析打分" },
+    { key: "sync", label: "同步详情档案" },
+  ];
+  const SCAN_FIELDS = ["姓名", "手机号", "学历", "毕业院校", "经验年限", "年龄"];
+
+  function computeScanPhase(startedAt) {
+    const elapsedSec = Math.max(0.1, (Date.now() - (startedAt || Date.now())) / 1000);
+    const activeIdx = elapsedSec < 0.7 ? 0 : elapsedSec < 2.1 ? 1 : elapsedSec < 4.5 ? 2 : 3;
+    const pct = Math.min(94, Math.round(14 + (1 - Math.exp(-elapsedSec / 3.2)) * 80));
+    const litFields = elapsedSec < 0.8 ? 0 : Math.min(SCAN_FIELDS.length, Math.floor((elapsedSec - 0.5) / 0.45));
+    return { elapsedSec, activeIdx, pct, litFields };
+  }
+
+  function buildResumeScanCardHtml({ id, filename, size, startedAt, subtitle }) {
+    const { elapsedSec, activeIdx, pct, litFields } = computeScanPhase(startedAt);
+    const ext = (/\.([a-z0-9]+)$/i.exec(filename || "")?.[1] || "DOC").toUpperCase().slice(0, 4);
+    return `<div class="ai-scan-card" data-scan-id="${esc(id || "scan")}" data-scan-started="${Number(startedAt || Date.now())}">
+      <div class="ai-scan-layout">
+        <div class="ai-scan-doc" aria-hidden="true">
+          <div class="ai-scan-doc-top">
+            <div class="ai-scan-doc-avatar"></div>
+            <div class="ai-scan-doc-lines">
+              <div class="ai-scan-line w-90"></div>
+              <div class="ai-scan-line w-60"></div>
+            </div>
+          </div>
+          <div class="ai-scan-line w-90"></div>
+          <div class="ai-scan-line w-75"></div>
+          <div class="ai-scan-doc-grid">
+            <div class="ai-scan-doc-chip"></div>
+            <div class="ai-scan-doc-chip"></div>
+          </div>
+          <div class="ai-scan-line w-90"></div>
+          <div class="ai-scan-line w-45"></div>
+          <div class="ai-scan-laser"></div>
+          <span class="ai-scan-ext">${esc(ext)}</span>
+        </div>
+
+        <div class="ai-scan-main">
+          <div class="ai-scan-head">
+            <div class="ai-scan-title">
+              <span class="ai-scan-pulse-dot" aria-hidden="true"></span>
+              <strong title="${esc(filename || "简历文件")}">${esc(filename || "正在解析简历")}</strong>
+              ${size ? `<span class="faint">${fmtBytes(size)}</span>` : ""}
+            </div>
+            <div class="ai-scan-meta">
+              <span>${esc(subtitle || "AI 正在自动解析简历并生成多维评分…")}</span>
+              <span class="ai-scan-timer" data-scan-timer>已用 ${elapsedSec.toFixed(1)}s</span>
+            </div>
+          </div>
+
+          <div class="ai-scan-steps" data-scan-steps>
+            ${SCAN_STEPS.map((st, idx) => {
+              const cls = idx < activeIdx ? "is-done" : idx === activeIdx ? "is-active" : "";
+              const ico = idx < activeIdx ? "✓" : String(idx + 1);
+              return `<div class="ai-scan-step ${cls}" data-scan-step="${idx}">
+                <span class="ai-scan-step-ico">${ico}</span>
+                <span>${esc(st.label)}</span>
+              </div>`;
+            }).join("")}
+          </div>
+
+          <div class="ai-scan-fields" data-scan-fields>
+            <span class="ai-scan-fields-label">正在提取指标：</span>
+            ${SCAN_FIELDS.map(
+              (f, idx) =>
+                `<span class="ai-scan-field-chip ${idx < litFields ? "is-lit" : ""}" data-scan-chip="${idx}">${idx < litFields ? "✓ " : ""}${esc(f)}</span>`,
+            ).join("")}
+          </div>
+
+          <div class="ai-scan-bar">
+            <div class="ai-scan-bar-fill" data-scan-bar style="width:${pct}%"></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  let scanTickerHandle = null;
+  function tickActiveScanCards() {
+    const cards = document.querySelectorAll(".ai-scan-card[data-scan-started]");
+    if (!cards.length) {
+      if (scanTickerHandle) {
+        clearInterval(scanTickerHandle);
+        scanTickerHandle = null;
+      }
+      return;
+    }
+    cards.forEach((card) => {
+      const startedAt = Number(card.dataset.scanStarted || Date.now());
+      const { elapsedSec, activeIdx, pct, litFields } = computeScanPhase(startedAt);
+      const timerEl = card.querySelector("[data-scan-timer]");
+      if (timerEl) timerEl.textContent = `已用 ${elapsedSec.toFixed(1)}s`;
+      const barEl = card.querySelector("[data-scan-bar]");
+      if (barEl) barEl.style.width = `${pct}%`;
+      card.querySelectorAll("[data-scan-step]").forEach((el) => {
+        const idx = Number(el.dataset.scanStep);
+        el.classList.toggle("is-done", idx < activeIdx);
+        el.classList.toggle("is-active", idx === activeIdx);
+        const ico = el.querySelector(".ai-scan-step-ico");
+        if (ico) ico.textContent = idx < activeIdx ? "✓" : String(idx + 1);
+      });
+      card.querySelectorAll("[data-scan-chip]").forEach((el) => {
+        const idx = Number(el.dataset.scanChip);
+        const lit = idx < litFields;
+        el.classList.toggle("is-lit", lit);
+        const label = SCAN_FIELDS[idx] || "";
+        el.textContent = lit ? `✓ ${label}` : label;
+      });
+    });
+  }
+  function ensureScanTicker() {
+    if (!scanTickerHandle) {
+      scanTickerHandle = setInterval(tickActiveScanCards, 250);
+    }
   }
 
   function renderInterviewStageBadge(c) {
     if (c.has_submission) return "";
-    if (c.session_status === "started") return `<span class="tag tag-blue">面试进行中</span>`;
-    if (c.session_status === "issued") return `<span class="tag tag-purple">已领码待面试</span>`;
+    if (c.session_status === "started") return `<span class="tag tag-blue">Agent面中</span>`;
+    if (c.session_status === "issued") return `<span class="tag tag-purple">已领码</span>`;
     return `<span class="tag tag-warn">待领码</span>`;
   }
 
@@ -152,6 +467,7 @@
     candidateId: null,
     navPreset: "all",
     status: "all",
+    rejectedStage: "all",
     agent: "all",
     track: "all",
     recommendation: "all",
@@ -165,8 +481,14 @@
     daTrendMode: "score", // "score" | "funnel"
     daEcoMode: "agent", // "agent" | "model"
     daTimeMode: "duration", // "duration" | "hour"
-    detailTab: "score",
+    detailTab: null,
+    detailActiveNav: "hero",
+    detailNavLockUntil: 0,
+    detailAnalyzingCandId: null,
+    detailAnalyzeFilename: "",
+    detailAnalyzeStartedAt: 0,
     qaFilter: "all",
+    qaViewMode: "qa", // "qa" | "transcript"
     openDims: new Set(),
     previewCandId: null,
     previewData: null,
@@ -202,6 +524,17 @@
     testingTokenId: null,
     stats: null,
     items: [],
+    page: 1,
+    pageSize: (() => {
+      try {
+        const raw = localStorage.getItem("jobai_cand_page_size_v1");
+        if (raw === "all") return "all";
+        const n = Number(raw);
+        if (Number.isInteger(n) && n >= 1 && n <= 500) return n;
+      } catch {}
+      return 20;
+    })(),
+    customSizeEditing: false,
     listLoaded: false,
     listReqSeq: 0,
     loadedViews: { analytics: false, settings: false, tokens: false, users: false, bots: false, cli: false },
@@ -281,8 +614,9 @@
     $("tokensView").classList.toggle("hide", viewName !== "tokens");
     $("jobSelect").classList.toggle(
       "hide",
-      viewName === "users" || viewName === "bots" || viewName === "cli" || viewName === "settings" || viewName === "tokens",
+      viewName === "detail" || viewName === "users" || viewName === "bots" || viewName === "cli" || viewName === "settings" || viewName === "tokens",
     );
+    $("toolbarBackBtn")?.classList.toggle("hide", viewName !== "detail");
   }
 
   function setUpdatedNow() {
@@ -309,7 +643,6 @@
     try {
       const ids = [
         "navTotal",
-        "navPriorityCount",
         "navReviewCount",
         "navInviteCount",
         "navTokensCount",
@@ -354,6 +687,9 @@
     const params = new URLSearchParams();
     if (state.selectedJob && state.selectedJob !== "all") params.set("job", state.selectedJob);
     if (state.status !== "all") params.set("status", state.status);
+    if (state.status === "rejected" && state.rejectedStage !== "all") {
+      params.set("rejected_stage", state.rejectedStage);
+    }
     if (state.track !== "all") params.set("track", state.track);
     if (state.agent !== "all") params.set("agent", state.agent);
     if (state.recommendation !== "all") params.set("recommendation", state.recommendation);
@@ -427,10 +763,16 @@
 
   function scheduleAutoRefresh() {
     clearTimeout(state.refreshTimer);
+    const isAsyncRetryActive = (item) => {
+      const st = item?.resume_parsed_data?.async_retry?.status || item?.resume_async_retry?.status;
+      return st === "queued" || st === "retrying";
+    };
+    const hasPendingWork = (item) =>
+      item && (scoring(item.session_status) || item.resume_parse_status === "pending" || isAsyncRetryActive(item));
     const hasScoring =
-      state.items.some((i) => scoring(i.session_status)) ||
-      (state.view === "analytics" && state.allCandidates.some((i) => scoring(i.session_status))) ||
-      (state.view === "detail" && state.current && scoring(state.current.session_status));
+      state.items.some(hasPendingWork) ||
+      (state.view === "analytics" && state.allCandidates.some(hasPendingWork)) ||
+      (state.view === "detail" && hasPendingWork(state.current));
     if (hasScoring) {
       state.refreshTimer = setTimeout(() => refreshAll(true), 5000);
     }
@@ -603,6 +945,7 @@
   async function drillToList(filters = {}, label = "") {
     resetFilters();
     if (filters.status) state.status = filters.status;
+    if (filters.rejectedStage) state.rejectedStage = filters.rejectedStage;
     if (filters.agent) {
       state.agent = filters.agent;
       $("agentFilter").value = filters.agent;
@@ -619,8 +962,7 @@
       state.sort = filters.sort;
       $("sortSelect").value = filters.sort;
     }
-    if (filters.status === "invite") state.navPreset = "invite";
-    else if (filters.recommendation === "优先约面") state.navPreset = "priority";
+    if (filters.status === "in_interview") state.navPreset = "invite";
     else if (filters.recommendation === "needs_review") state.navPreset = "needs_review";
     await goList(true);
     if (label) showToast(`已筛选：${label}`);
@@ -643,8 +985,11 @@
   async function goDetail(id, push = true) {
     state.view = "detail";
     state.candidateId = id;
-    state.detailTab = "score";
+    state.detailTab = null;
+    state.detailActiveNav = "hero";
+    state.detailNavLockUntil = 0;
     state.qaFilter = "all";
+    state.qaViewMode = "qa";
     state.openDims = new Set();
     if (push) {
       history.pushState(null, "", `/admin#c=${id}`);
@@ -777,23 +1122,40 @@
 
     // Sidebar badges
     const sc = s.status_counts || {};
+    const rsc = s.rejected_stage_counts || {};
     const totalCand = s.total_candidates ?? s.total_submitted ?? 0;
-    const resumePending = s.resume_pending_count ?? 0;
+    const pendingAgent = sc.pending_agent ?? s.resume_pending_count ?? 0;
+    const agentDone = sc.agent_done ?? 0;
+    const firstPending = sc.first_pending ?? 0;
+    const firstDone = sc.first_done ?? 0;
+    const secondRound = sc.second_round ?? 0;
+    const hired = sc.hired ?? 0;
+    const rejected = sc.rejected ?? 0;
+    const inInterview = s.in_interview_count ?? (firstPending + firstDone + secondRound);
+
     $("navTotal").textContent = totalCand;
-    $("navPriorityCount").textContent = s.priority ?? 0;
     $("navReviewCount").textContent = s.needs_review_count ?? 0;
-    $("navInviteCount").textContent = (sc.invite ?? 0) + (sc.hired ?? 0);
+    $("navInviteCount").textContent = inInterview;
     saveNavCountsCache();
     if (s.interview_mode) syncModeIndicators(s.interview_mode);
 
-    // Status tab counts
+    // Status tab counts (mutually exclusive funnel stages summing to totalCand)
     $("cntAll").textContent = totalCand;
-    if ($("cntPendingInterview")) $("cntPendingInterview").textContent = resumePending;
-    $("cntNew").textContent = sc.new ?? 0;
-    $("cntInvite").textContent = sc.invite ?? 0;
-    $("cntHold").textContent = sc.hold ?? 0;
-    $("cntReject").textContent = sc.reject ?? 0;
-    $("cntHired").textContent = sc.hired ?? 0;
+    if ($("cntPendingAgent")) $("cntPendingAgent").textContent = pendingAgent;
+    if ($("cntAgentDone")) $("cntAgentDone").textContent = agentDone;
+    if ($("cntFirstPending")) $("cntFirstPending").textContent = firstPending;
+    if ($("cntFirstDone")) $("cntFirstDone").textContent = firstDone;
+    if ($("cntSecondRound")) $("cntSecondRound").textContent = secondRound;
+    if ($("cntHired")) $("cntHired").textContent = hired;
+    if ($("cntRejected")) $("cntRejected").textContent = rejected;
+
+    // Reject-stage sub-filter counts
+    if ($("cntRejAll")) $("cntRejAll").textContent = rejected;
+    if ($("cntRejResume")) $("cntRejResume").textContent = rsc.resume ?? 0;
+    if ($("cntRejAgent")) $("cntRejAgent").textContent = rsc.agent_done ?? 0;
+    if ($("cntRejFirstPending")) $("cntRejFirstPending").textContent = rsc.first_pending ?? 0;
+    if ($("cntRejFirstDone")) $("cntRejFirstDone").textContent = rsc.first_done ?? 0;
+    if ($("cntRejSecond")) $("cntRejSecond").textContent = rsc.second_round ?? 0;
 
     // Populate Agent filter options dynamically (preserve active drill-down agent)
     const agentSelect = $("agentFilter");
@@ -834,13 +1196,12 @@
     $("kpiAvg").textContent = s.avg_total ?? "–";
     $("kpiAvgSub").textContent = `AI ${r1(s.avg_ai)}/50 · 运营 ${r1(s.avg_ops)}/30 · 思考 ${r1(s.avg_thinking)}/20`;
 
-    $("kpiPriority").textContent = s.priority ?? 0;
-    const rate = s.scored_count > 0 ? Math.round(((s.priority ?? 0) / s.scored_count) * 100) : 0;
-    $("kpiPriorityRate").textContent = s.scored_count > 0 ? `占比 ${rate}%` : "暂无已评";
-    $("kpiInviteSub").textContent = `已约面 ${sc.invite ?? 0} · 已录用 ${sc.hired ?? 0} · 待定 ${sc.hold ?? 0}`;
+    $("kpiInterviewing").textContent = inInterview;
+    $("kpiInterviewingUnit").textContent = hired > 0 ? `已录用 ${hired} 人` : "进行中";
+    $("kpiInviteSub").textContent = `待初试 ${firstPending} · 已初试 ${firstDone} · 复试 ${secondRound} · 录用 ${hired}`;
 
-    $("kpiPending").textContent = s.pending ?? 0;
-    $("kpiReviewSub").textContent = `需人工复核 ${s.needs_review_count ?? 0} 人 · 暂不推进 ${sc.reject ?? 0} 人`;
+    $("kpiPending").textContent = agentDone;
+    $("kpiReviewSub").textContent = `需人工复核 ${s.needs_review_count ?? 0} 人 · 暂不推进 ${rejected} 人`;
 
     if (!opts.skipAnalyticsRender && state.view === "analytics") {
       renderAnalyticsView();
@@ -879,7 +1240,7 @@
 
   function exportAnalyticsCsv(list) {
     const headers = [
-      "姓名", "手机号", "面试码", "学历", "工作年限", "回答Agent", "底层模型", "提交通道", "运营方向",
+      "ID", "姓名", "手机号", "面试码", "学历", "毕业院校", "经验年限", "年龄", "简历评估分", "回答Agent", "底层模型", "提交通道", "运营方向",
       "综合总分", "AI应用(50)", "运营能力(30)", "思考适应(20)",
       "AI推荐结论", "HR推进状态", "需人工复核", "答题耗时(分钟)", "跳题数",
       "简历附件数", "作品数", "风控标记", "提交时间",
@@ -890,11 +1251,15 @@
       return `"${safe.replace(/"/g, '""')}"`;
     };
     const rows = list.map((c) => [
+      c.id,
       c.name,
       c.phone || c.contact || "",
       c.code,
       c.education || "未填写",
+      c.school || "未填写",
       c.work_years || "未填写",
+      formatAgeText(c.age) || "未填写",
+      c.resume_score ?? "",
       c.client || "未知 Agent",
       c.client_model || "",
       CHANNEL[c.channel] || c.channel || "",
@@ -904,7 +1269,7 @@
       c.ops_points ?? "",
       c.thinking_points ?? "",
       c.recommendation || "待评分",
-      STATUS[c.review_status || "new"] || c.review_status || "",
+      formatCandidateStageText(c),
       c.needs_review ? "是" : "否",
       c.duration_minutes ?? "",
       c.skipped_count ?? "",
@@ -962,8 +1327,11 @@
     const reviewCnt = scored.filter((c) => c.needs_review).length;
     const flaggedCnt = scored.filter((c) => (c.flags || []).some((f) => f !== "paste")).length;
 
-    const invitedCnt = list.filter((c) => c.review_status === "invite").length;
-    const hiredCnt = list.filter((c) => c.review_status === "hired").length;
+    const firstPendingCnt = list.filter((c) => getEffectiveStatus(c) === "first_pending").length;
+    const firstDoneCnt = list.filter((c) => getEffectiveStatus(c) === "first_done").length;
+    const secondRoundCnt = list.filter((c) => getEffectiveStatus(c) === "second_round").length;
+    const invitedCnt = firstPendingCnt + firstDoneCnt + secondRoundCnt;
+    const hiredCnt = list.filter((c) => getEffectiveStatus(c) === "hired").length;
     const progressedCnt = invitedCnt + hiredCnt;
     const withResumeOrWorks = list.filter((c) => (c.attachment_count || 0) > 0 || (c.works_count || 0) > 0).length;
     const skippedAny = list.filter((c) => (c.skipped_count || 0) > 0).length;
@@ -985,14 +1353,14 @@
 
     // Build automatic insights (3 actionable callouts)
     const insights = [];
-    const unhandledPriority = list.filter((c) => c.recommendation === "优先约面" && (c.review_status || "new") === "new");
+    const unhandledPriority = list.filter((c) => c.recommendation === "优先约面" && getEffectiveStatus(c) === "agent_done");
     if (unhandledPriority.length > 0) {
       insights.push({
         tone: "good",
         tag: "优先跟进提醒",
-        body: `有 <strong>${unhandledPriority.length} 位</strong> AI 判为「优先约面」的候选人仍处于「新提交」待处理状态，建议优先邀约以免流失。`,
+        body: `有 <strong>${unhandledPriority.length} 位</strong> AI 判为「优先约面」的候选人仍处于「已Agent面」待筛初试状态，建议优先邀约以免流失。`,
         actionLabel: "去处理高潜候选人 →",
-        actionAttr: `data-drill-rec="优先约面" data-drill-status="new"`,
+        actionAttr: `data-drill-rec="优先约面" data-drill-status="agent_done"`,
       });
     } else if (reviewCnt > 0) {
       insights.push({
@@ -1153,7 +1521,7 @@
             <span>推进 ${progressedCnt} 人</span>
           </div>
           <div class="da-kpi-bar"><i style="width:${inviteRate}%;background:#7c5cfc"></i></div>
-          <div class="da-kpi-sub">已约面 ${invitedCnt} · 已录用 ${hiredCnt} · 新提交待处理 ${list.filter((c) => (c.review_status || "new") === "new").length}</div>
+          <div class="da-kpi-sub">待初试 ${firstPendingCnt} · 已初试 ${firstDoneCnt} · 复试 ${secondRoundCnt} · 录用 ${hiredCnt}</div>
         </article>
 
         <article class="da-kpi">
@@ -1192,7 +1560,7 @@
             <span>风险标记 ${flaggedCnt} 人</span>
           </div>
           <div class="da-kpi-bar"><i style="width:${reviewRate}%;background:#b7791f"></i></div>
-          <div class="da-kpi-sub">正常通过 ${Math.max(0, scored.length - reviewCnt)} · 需复核 ${reviewCnt} · 暂不推进 ${list.filter((c) => c.review_status === "reject").length}</div>
+          <div class="da-kpi-sub">正常通过 ${Math.max(0, scored.length - reviewCnt)} · 需复核 ${reviewCnt} · 暂不推进 ${list.filter((c) => getEffectiveStatus(c) === "rejected").length}</div>
         </article>
       </section>
 
@@ -1689,24 +2057,40 @@
 
     if (state.distMode === "funnel") {
       $("distPanelTitle").textContent = "招聘进度漏斗";
-      $("distPanelSub").textContent = isGlobalPool ? "从领码到录用的全链路转化概况" : "筛选样本内从提交到录用的推进转化";
+      $("distPanelSub").textContent = isGlobalPool ? "从简历入库到录用的累计转化概况（含各环节已 Pass 样本）" : "筛选样本内从完成 Agent 面到录用的累计转化";
       const sc = s.status_counts || {};
-      const invited = isGlobalPool ? (sc.invite ?? 0) : list.filter((c) => c.review_status === "invite").length;
-      const hired = isGlobalPool ? (sc.hired ?? 0) : list.filter((c) => c.review_status === "hired").length;
-      const pri = isGlobalPool ? (s.priority ?? 0) : list.filter((c) => c.recommendation === "优先约面").length;
+      const rsc = s.rejected_stage_counts || {};
+      const reachedStage = (c, activeStages, passStages) => {
+        const st = getEffectiveStatus(c);
+        if (activeStages.includes(st)) return true;
+        return st === "rejected" && passStages.includes(getRejectStageKey(c));
+      };
+      const inFirst = isGlobalPool
+        ? (sc.first_pending ?? 0) + (sc.first_done ?? 0) + (sc.second_round ?? 0) + (sc.hired ?? 0) +
+          (rsc.first_pending ?? 0) + (rsc.first_done ?? 0) + (rsc.second_round ?? 0)
+        : list.filter((c) => reachedStage(c, ["first_pending", "first_done", "second_round", "hired"], ["first_pending", "first_done", "second_round"])).length;
+      const doneFirst = isGlobalPool
+        ? (sc.first_done ?? 0) + (sc.second_round ?? 0) + (sc.hired ?? 0) +
+          (rsc.first_done ?? 0) + (rsc.second_round ?? 0)
+        : list.filter((c) => reachedStage(c, ["first_done", "second_round", "hired"], ["first_done", "second_round"])).length;
+      const inSecond = isGlobalPool
+        ? (sc.second_round ?? 0) + (sc.hired ?? 0) + (rsc.second_round ?? 0)
+        : list.filter((c) => reachedStage(c, ["second_round", "hired"], ["second_round"])).length;
+      const hired = isGlobalPool ? (sc.hired ?? 0) : list.filter((c) => getEffectiveStatus(c) === "hired").length;
       const stages = isGlobalPool
         ? [
-            { label: "已领面试码", count: s.issued ?? 0, color: "#9aa3b2" },
-            { label: "已开始初面", count: s.started ?? 0, color: "#608fff" },
-            { label: "已提交记录", count: list.length, color: "#0f62fe" },
-            { label: "AI 优先约面", count: pri, color: "#0e9f6e" },
-            { label: "已约面推进", count: invited + hired, color: "#7c5cfc" },
+            { label: "全部建档", count: s.total_candidates ?? list.length, color: "#9aa3b2" },
+            { label: "完成 Agent 面", count: s.total_submitted ?? list.length, color: "#0f62fe" },
+            { label: "进入初试", count: inFirst, color: "#0e9f6e" },
+            { label: "完成初试", count: doneFirst, color: "#0891b2" },
+            { label: "进入复试", count: inSecond, color: "#4f46e5" },
             { label: "确认录用", count: hired, color: "#16181d" },
           ]
         : [
-            { label: "筛选已提交", count: list.length, color: "#0f62fe" },
-            { label: "AI 优先约面", count: pri, color: "#0e9f6e" },
-            { label: "已约面推进", count: invited + hired, color: "#7c5cfc" },
+            { label: "完成 Agent 面", count: list.length, color: "#0f62fe" },
+            { label: "进入初试", count: inFirst, color: "#0e9f6e" },
+            { label: "完成初试", count: doneFirst, color: "#0891b2" },
+            { label: "进入复试", count: inSecond, color: "#4f46e5" },
             { label: "确认录用", count: hired, color: "#16181d" },
           ];
       const base = Math.max(stages[0].count, list.length, 1);
@@ -1725,21 +2109,23 @@
       return;
     }
 
-    // score buckets
-    $("distPanelTitle").textContent = "综合分数段分布";
-    $("distPanelSub").textContent = "已评分候选人的分数区间分布";
+    // score buckets + 效度监控（分数段 vs 人工推进/淘汰）
+    $("distPanelTitle").textContent = "分数段分布与效度监控";
+    $("distPanelSub").textContent = "展示各分数段人数及对应人工推进/淘汰情况（检验高分误报）";
     const bucketNames = ["90-100", "80-89", "70-79", "60-69", "<60"];
-    const bCount = { "90-100": 0, "80-89": 0, "70-79": 0, "60-69": 0, "<60": 0 };
+    const bStat = {};
+    for (const bn of bucketNames) bStat[bn] = { count: 0, advanced: 0, rejected: 0, pending: 0 };
     for (const c of list) {
       if (c.total == null) continue;
       const t = Number(c.total);
-      if (t >= 90) bCount["90-100"]++;
-      else if (t >= 80) bCount["80-89"]++;
-      else if (t >= 70) bCount["70-79"]++;
-      else if (t >= 60) bCount["60-69"]++;
-      else bCount["<60"]++;
+      const bk = t >= 90 ? "90-100" : t >= 80 ? "80-89" : t >= 70 ? "70-79" : t >= 60 ? "60-69" : "<60";
+      bStat[bk].count++;
+      const st = getEffectiveStatus(c);
+      if (st === "rejected") bStat[bk].rejected++;
+      else if (["first_pending", "first_done", "second_round", "hired"].includes(st)) bStat[bk].advanced++;
+      else bStat[bk].pending++;
     }
-    const buckets = bucketNames.map((bucket) => ({ bucket, count: bCount[bucket] }));
+    const buckets = bucketNames.map((bucket) => ({ bucket, ...bStat[bucket] }));
     const total = buckets.reduce((acc, b) => acc + b.count, 0) || 1;
     const maxB = Math.max(...buckets.map((b) => b.count), 1);
     const colors = { "90-100": "#0e9f6e", "80-89": "#0f62fe", "70-79": "#4589ff", "60-69": "#b7791f", "<60": "#9aa3b2" };
@@ -1747,9 +2133,12 @@
       .map((b) => {
         const pct = Math.round((b.count / total) * 100);
         const w = b.count ? Math.max(8, Math.round((b.count / maxB) * 100)) : 0;
+        const valTip = b.count
+          ? `推进 ${b.advanced} · 淘汰 ${b.rejected}${b.pending ? ` · 待筛 ${b.pending}` : ""}`
+          : "";
         return `<div class="dist-row">
           <div class="dist-head">
-            <span class="dist-name">${esc(b.bucket)} 分</span>
+            <span class="dist-name">${esc(b.bucket)} 分${valTip ? ` <small class="faint" style="font-weight:400;margin-left:6px">${esc(valTip)}</small>` : ""}</span>
             <span class="dist-meta"><b>${b.count} 人</b><span>${pct}%</span></span>
           </div>
           <div class="dist-track"><div class="dist-fill" style="width:${w}%;background:${colors[b.bucket] || "#0f62fe"}"></div></div>
@@ -1762,28 +2151,42 @@
     const box = $("daFunnelBox");
     if (!box) return;
     const sc = s.status_counts || {};
-    const issued = s.issued ?? list.length;
-    const started = s.started ?? list.length;
-    const submitted = list.length;
-    const priority = list.filter((c) => c.recommendation === "优先约面").length;
-    const invited = (isGlobalPool ? (sc.invite ?? 0) : list.filter((c) => c.review_status === "invite").length) +
-      (isGlobalPool ? (sc.hired ?? 0) : list.filter((c) => c.review_status === "hired").length);
-    const hired = isGlobalPool ? (sc.hired ?? 0) : list.filter((c) => c.review_status === "hired").length;
+    const rsc = s.rejected_stage_counts || {};
+    const reachedStage = (c, activeStages, passStages) => {
+      const st = getEffectiveStatus(c);
+      if (activeStages.includes(st)) return true;
+      return st === "rejected" && passStages.includes(getRejectStageKey(c));
+    };
+    const totalCand = s.total_candidates ?? list.length;
+    const submitted = isGlobalPool ? (s.total_submitted ?? list.length) : list.length;
+    const enteredFirst = isGlobalPool
+      ? (sc.first_pending ?? 0) + (sc.first_done ?? 0) + (sc.second_round ?? 0) + (sc.hired ?? 0) +
+        (rsc.first_pending ?? 0) + (rsc.first_done ?? 0) + (rsc.second_round ?? 0)
+      : list.filter((c) => reachedStage(c, ["first_pending", "first_done", "second_round", "hired"], ["first_pending", "first_done", "second_round"])).length;
+    const doneFirst = isGlobalPool
+      ? (sc.first_done ?? 0) + (sc.second_round ?? 0) + (sc.hired ?? 0) +
+        (rsc.first_done ?? 0) + (rsc.second_round ?? 0)
+      : list.filter((c) => reachedStage(c, ["first_done", "second_round", "hired"], ["first_done", "second_round"])).length;
+    const enteredSecond = isGlobalPool
+      ? (sc.second_round ?? 0) + (sc.hired ?? 0) + (rsc.second_round ?? 0)
+      : list.filter((c) => reachedStage(c, ["second_round", "hired"], ["second_round"])).length;
+    const hired = isGlobalPool ? (sc.hired ?? 0) : list.filter((c) => getEffectiveStatus(c) === "hired").length;
 
     const stages = isGlobalPool
       ? [
-          { step: 1, label: "领取面试码", count: issued, color: "#64748b", filter: null },
-          { step: 2, label: "开始 AI 初面", count: started, color: "#3b82f6", filter: null },
-          { step: 3, label: "提交初面记录", count: submitted, color: "#0f62fe", filter: {} },
-          { step: 4, label: "AI 优先约面", count: priority, color: "#0e9f6e", filter: { recommendation: "优先约面" } },
-          { step: 5, label: "HR 约面推进", count: invited, color: "#7c5cfc", filter: { status: "invite" } },
-          { step: 6, label: "最终确认录用", count: hired, color: "#16181d", filter: { status: "hired" } },
+          { step: 1, label: "简历入库 / 全部", count: totalCand, color: "#64748b", filter: { status: "all" } },
+          { step: 2, label: "完成 Agent 面试", count: submitted, color: "#0f62fe", filter: (sc.agent_done ?? 0) > 0 ? { status: "agent_done" } : null },
+          { step: 3, label: "进入初试", count: enteredFirst, color: "#0e9f6e", filter: (s.in_interview_count ?? 0) > 0 ? { status: "in_interview" } : null },
+          { step: 4, label: "完成初试", count: doneFirst, color: "#0891b2", filter: (sc.first_done ?? 0) > 0 ? { status: "first_done" } : null },
+          { step: 5, label: "进入复试", count: enteredSecond, color: "#4f46e5", filter: (sc.second_round ?? 0) > 0 ? { status: "second_round" } : null },
+          { step: 6, label: "确认录用", count: hired, color: "#16181d", filter: hired > 0 ? { status: "hired" } : null },
         ]
       : [
-          { step: 1, label: "提交初面记录", count: submitted, color: "#0f62fe", filter: {} },
-          { step: 2, label: "AI 优先约面", count: priority, color: "#0e9f6e", filter: { recommendation: "优先约面" } },
-          { step: 3, label: "HR 约面推进", count: invited, color: "#7c5cfc", filter: { status: "invite" } },
-          { step: 4, label: "最终确认录用", count: hired, color: "#16181d", filter: { status: "hired" } },
+          { step: 1, label: "完成 Agent 面试", count: submitted, color: "#0f62fe", filter: null },
+          { step: 2, label: "进入初试", count: enteredFirst, color: "#0e9f6e", filter: { status: "in_interview" } },
+          { step: 3, label: "完成初试", count: doneFirst, color: "#0891b2", filter: { status: "first_done" } },
+          { step: 4, label: "进入复试", count: enteredSecond, color: "#4f46e5", filter: { status: "second_round" } },
+          { step: 5, label: "确认录用", count: hired, color: "#16181d", filter: { status: "hired" } },
         ];
     const base = Math.max(stages[0].count, submitted, 1);
 
@@ -1851,11 +2254,12 @@
       { key: "__unscored", label: "待评分/异常", color: "15,98,254" },
     ];
     const stCols = [
-      { key: "new", label: "新提交" },
-      { key: "invite", label: "已约面" },
-      { key: "hold", label: "待定" },
-      { key: "reject", label: "暂不推进" },
+      { key: "agent_done", label: "已Agent面" },
+      { key: "first_pending", label: "待初试" },
+      { key: "first_done", label: "已初试" },
+      { key: "second_round", label: "复试中" },
       { key: "hired", label: "已录用" },
+      { key: "rejected", label: "暂不推进" },
     ];
 
     const grid = {};
@@ -1866,7 +2270,8 @@
     }
     for (const item of list) {
       const rKey = item.recommendation && grid[item.recommendation] ? item.recommendation : "__unscored";
-      const sKey = stCols.some((c) => c.key === item.review_status) ? item.review_status : "new";
+      const eff = getEffectiveStatus(item);
+      const sKey = stCols.some((c) => c.key === eff) ? eff : "agent_done";
       grid[rKey][sKey] += 1;
       grid[rKey]._total += 1;
       if (grid[rKey][sKey] > maxCell) maxCell = grid[rKey][sKey];
@@ -2315,7 +2720,7 @@
           .map(([k, cnt]) => {
             const pct = Math.round((cnt / total) * 100);
             const w = Math.max(10, Math.round((cnt / maxF) * 100));
-            const severe = k === "prompt_injection" || k === "possible_ai_written" || k === "inconsistent";
+            const severe = k === "prompt_injection" || k === "possible_ai_written" || k === "inconsistent" || k === "resume_mismatch";
             return `<div class="dist-row clickable" data-risk-drill="1">
               <div class="dist-head">
                 <span class="dist-name">${esc(FLAG[k] || k)}</span>
@@ -2555,11 +2960,239 @@
   function hasActiveFilters() {
     return (
       state.status !== "all" ||
+      state.rejectedStage !== "all" ||
       state.agent !== "all" ||
       state.track !== "all" ||
       state.recommendation !== "all" ||
       Boolean(state.q.trim())
     );
+  }
+
+  const PAGE_SIZE_PRESETS = [10, 20, 50, 100];
+
+  function saveListPageSize(val) {
+    try {
+      localStorage.setItem("jobai_cand_page_size_v1", String(val));
+    } catch {}
+  }
+
+  function buildPageTokens(current, total) {
+    if (total <= 7) {
+      return Array.from({ length: total }, (_, i) => i + 1);
+    }
+    const pages = new Set([1, total, current, current - 1, current + 1]);
+    if (current <= 3) {
+      pages.add(2);
+      pages.add(3);
+      pages.add(4);
+    } else if (current >= total - 2) {
+      pages.add(total - 1);
+      pages.add(total - 2);
+      pages.add(total - 3);
+    }
+    const sorted = Array.from(pages)
+      .filter((p) => p >= 1 && p <= total)
+      .sort((a, b) => a - b);
+    const tokens = [];
+    for (let i = 0; i < sorted.length; i++) {
+      if (i > 0 && sorted[i] - sorted[i - 1] > 1) tokens.push("ellipsis");
+      tokens.push(sorted[i]);
+    }
+    return tokens;
+  }
+
+  function scrollToListTopIfNeeded() {
+    const panel = $("listPanel");
+    if (!panel) return;
+    const rect = panel.getBoundingClientRect();
+    const toolbarH = document.querySelector(".shell-toolbar")?.offsetHeight || 60;
+    if (rect.top < toolbarH) {
+      const targetY = Math.max(0, window.scrollY + rect.top - toolbarH - 12);
+      window.scrollTo({ top: targetY, behavior: "smooth" });
+    }
+  }
+
+  function setListPage(nextPage, opts = {}) {
+    const totalItems = state.items.length;
+    const isAll = state.pageSize === "all";
+    const effectiveSize = isAll ? Math.max(1, totalItems) : Math.max(1, Math.min(500, Number(state.pageSize) || 20));
+    const totalPages = Math.max(1, Math.ceil(totalItems / effectiveSize));
+    const clamped = Math.min(Math.max(1, Math.floor(Number(nextPage) || 1)), totalPages);
+    if (clamped === state.page && !opts.force) return;
+    state.page = clamped;
+    state.customSizeEditing = false;
+    renderList();
+    if (opts.scroll !== false) scrollToListTopIfNeeded();
+  }
+
+  function setListPageSize(nextSize) {
+    if (nextSize === "all") {
+      state.pageSize = "all";
+      state.page = 1;
+      state.customSizeEditing = false;
+      saveListPageSize("all");
+      renderList();
+      scrollToListTopIfNeeded();
+      return;
+    }
+    const parsed = Math.floor(Number(nextSize));
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 500) {
+      showToast("每页条数需在 1 ~ 500 之间");
+      return;
+    }
+    state.pageSize = parsed;
+    state.page = 1;
+    state.customSizeEditing = false;
+    saveListPageSize(parsed);
+    renderList();
+    scrollToListTopIfNeeded();
+  }
+
+  function renderListPagination(totalItems, totalPages) {
+    const nav = $("listPagination");
+    if (!nav) return;
+    if (!totalItems) {
+      nav.classList.add("hide");
+      nav.innerHTML = "";
+      return;
+    }
+    nav.classList.remove("hide");
+
+    const isAll = state.pageSize === "all";
+    const isCustomValue = !isAll && !PAGE_SIZE_PRESETS.includes(Number(state.pageSize));
+    const selectVal = state.customSizeEditing
+      ? "custom"
+      : isAll
+        ? "all"
+        : isCustomValue
+          ? `custom:${state.pageSize}`
+          : String(state.pageSize);
+    const customInputDefault = isAll ? 20 : Number(state.pageSize) || 20;
+
+    const sizeOptions = [
+      ...PAGE_SIZE_PRESETS.map((n) => `<option value="${n}"${selectVal === String(n) ? " selected" : ""}>${n} 条/页</option>`),
+      ...(isCustomValue && !state.customSizeEditing
+        ? [`<option value="custom:${state.pageSize}" selected>自定义（${state.pageSize} 条/页）</option>`]
+        : []),
+      `<option value="all"${selectVal === "all" ? " selected" : ""}>显示全部</option>`,
+      `<option value="custom"${selectVal === "custom" ? " selected" : ""}>自定义条数…</option>`,
+    ].join("");
+
+    const tokens = buildPageTokens(state.page, totalPages);
+    const pageButtonsHtml = tokens
+      .map((tok) =>
+        tok === "ellipsis"
+          ? `<span class="pager-ellipsis" aria-hidden="true">…</span>`
+          : `<button type="button" class="btn pager-num${tok === state.page ? " is-active" : ""}" data-page-num="${tok}" aria-label="第 ${tok} 页"${tok === state.page ? ' aria-current="page"' : ""}>${tok}</button>`,
+      )
+      .join("");
+
+    nav.innerHTML = `
+      <div class="pager-size-group">
+        <label class="pager-label" for="pageSizeSelect">每页</label>
+        <select id="pageSizeSelect" class="pager-select" aria-label="选择每页显示条数">${sizeOptions}</select>
+        <form class="pager-custom-size${state.customSizeEditing ? "" : " hide"}" id="customPageSizeForm">
+          <input id="customPageSizeInput" class="input pager-num-input" type="number" min="1" max="500" inputmode="numeric" value="${customInputDefault}" placeholder="1-500" aria-label="自定义每页条数">
+          <button type="submit" class="btn btn-soft pager-action-btn">应用</button>
+          <button type="button" class="btn pager-action-btn" id="cancelCustomSizeBtn">取消</button>
+        </form>
+      </div>
+      ${
+        !isAll
+          ? `<div class="pager-nav-group">
+              <button type="button" class="btn pager-step-btn" id="pagerPrevBtn" ${state.page <= 1 ? "disabled" : ""} aria-label="上一页">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+                <span>上一页</span>
+              </button>
+              <div class="pager-pages">${pageButtonsHtml}</div>
+              <button type="button" class="btn pager-step-btn" id="pagerNextBtn" ${state.page >= totalPages ? "disabled" : ""} aria-label="下一页">
+                <span>下一页</span>
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+              </button>
+            </div>
+            <form class="pager-jump-form" id="pagerJumpForm" aria-label="自定义跳转页码">
+              <span class="pager-label">跳至</span>
+              <input id="pagerJumpInput" class="input pager-num-input" type="number" min="1" max="${totalPages}" inputmode="numeric" value="${state.page}" aria-label="输入目标页码">
+              <span class="pager-label">/ ${totalPages} 页</span>
+              <button type="submit" class="btn pager-action-btn">跳转</button>
+            </form>`
+          : ""
+      }
+    `;
+
+    const sizeSel = $("pageSizeSelect");
+    if (sizeSel) {
+      sizeSel.onchange = (e) => {
+        const v = e.target.value;
+        if (v === "custom") {
+          state.customSizeEditing = true;
+          renderListPagination(totalItems, totalPages);
+          const inp = $("customPageSizeInput");
+          if (inp) {
+            inp.focus();
+            inp.select();
+          }
+          return;
+        }
+        if (v === "all") {
+          setListPageSize("all");
+          return;
+        }
+        if (v.startsWith("custom:")) {
+          setListPageSize(Number(v.slice(7)));
+          return;
+        }
+        setListPageSize(Number(v));
+      };
+    }
+
+    const customForm = $("customPageSizeForm");
+    if (customForm) {
+      customForm.onsubmit = (e) => {
+        e.preventDefault();
+        const raw = $("customPageSizeInput")?.value;
+        setListPageSize(raw);
+      };
+    }
+    const cancelCustomBtn = $("cancelCustomSizeBtn");
+    if (cancelCustomBtn) {
+      cancelCustomBtn.onclick = () => {
+        state.customSizeEditing = false;
+        renderListPagination(totalItems, totalPages);
+      };
+    }
+
+    const prevBtn = $("pagerPrevBtn");
+    if (prevBtn) prevBtn.onclick = () => setListPage(state.page - 1);
+    const nextBtn = $("pagerNextBtn");
+    if (nextBtn) nextBtn.onclick = () => setListPage(state.page + 1);
+
+    nav.querySelectorAll("[data-page-num]").forEach((btn) => {
+      btn.onclick = () => setListPage(Number(btn.dataset.pageNum));
+    });
+
+    const jumpForm = $("pagerJumpForm");
+    if (jumpForm) {
+      jumpForm.onsubmit = (e) => {
+        e.preventDefault();
+        const inp = $("pagerJumpInput");
+        const parsed = Math.floor(Number(inp?.value));
+        if (!Number.isFinite(parsed) || parsed < 1) {
+          showToast(`请输入 1 ~ ${totalPages} 之间的页码`);
+          if (inp) {
+            inp.value = String(state.page);
+            inp.focus();
+            inp.select();
+          }
+          return;
+        }
+        const target = Math.min(totalPages, Math.max(1, parsed));
+        if (parsed > totalPages) {
+          showToast(`共 ${totalPages} 页，已定位至第 ${target} 页`);
+        }
+        setListPage(target, { force: true });
+      };
+    }
   }
 
   function renderList() {
@@ -2570,40 +3203,71 @@
     $("listCount").textContent = items.length;
     $("resetFiltersBtn").classList.toggle("hide", !hasActiveFilters());
 
-    // sync status tab highlight
+    // sync status tab highlight & reject-stage sub-filter bar
     document.querySelectorAll("#statusTabs .status-tab").forEach((btn) => {
-      btn.classList.toggle("on", btn.dataset.status === state.status);
+      const ds = btn.dataset.status;
+      const isOn =
+        ds === state.status ||
+        (state.status === "in_interview" && ["first_pending", "first_done", "second_round"].includes(ds));
+      btn.classList.toggle("on", isOn);
     });
+    const rejBar = $("rejectStageBar");
+    if (rejBar) {
+      rejBar.classList.toggle("hide", state.status !== "rejected");
+      rejBar.querySelectorAll(".reject-stage-pill").forEach((pill) => {
+        pill.classList.toggle("on", pill.dataset.rejectStage === state.rejectedStage);
+      });
+    }
 
     if (!items.length) {
-      tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state"><strong>暂无符合条件的候选人</strong>可尝试切换筛选条件、清除关键词，或点击右上角「上传简历」入库</div></td></tr>`;
+      tbody.innerHTML = `<tr class="cand-empty-row"><td colspan="11"><div class="empty-state"><strong>暂无符合条件的候选人</strong>可尝试切换筛选条件、清除关键词，或点击右上角「上传简历」入库</div></td></tr>`;
       $("tableFootText").textContent = "共 0 位候选人";
+      renderListPagination(0, 1);
       return;
     }
 
-    $("candRows").innerHTML = items
+    const isAll = state.pageSize === "all";
+    const effectiveSize = isAll ? items.length : Math.max(1, Math.min(500, Number(state.pageSize) || 20));
+    const totalPages = isAll ? 1 : Math.max(1, Math.ceil(items.length / effectiveSize));
+    if (state.page > totalPages) state.page = totalPages;
+    if (state.page < 1) state.page = 1;
+    const startIdx = isAll ? 0 : (state.page - 1) * effectiveSize;
+    const endIdx = isAll ? items.length : Math.min(items.length, startIdx + effectiveSize);
+    const pageItems = isAll ? items : items.slice(startIdx, endIdx);
+
+    $("candRows").innerHTML = pageItems
       .map((c) => {
         const initial = (c.name || "?").trim().slice(0, 1);
         const warn = (c.flags || []).some((f) => f !== "paste");
         const hasSub = c.has_submission !== undefined ? Boolean(c.has_submission) : true;
         const isScoring = hasSub && scoring(c.session_status);
         const scoreBlock = !hasSub
-          ? `<span class="tag">${c.session_status === "started" ? "面试中" : "待初面"}</span>`
+          ? c.resume_score != null
+            ? `<div class="list-resume-score" title="基于简历的多维 AI 评估得分">
+                 <div class="list-resume-score-main">
+                   <strong class="${scoreCls(c.resume_score)}">${c.resume_score}</strong>
+                   <span>简历分</span>
+                 </div>
+                 ${c.resume_match_level ? `<span class="tag ${resumeMatchTagCls(c.resume_match_level)}">${esc(c.resume_match_level)}</span>` : `<span class="tag">${c.session_status === "started" ? "Agent面中" : "待Agent面"}</span>`}
+               </div>`
+            : `<span class="tag">${c.session_status === "started" ? "Agent面中" : "待Agent面"}</span>`
           : c.total != null
             ? `<div class="score-cell score-cell-stack">
-                 <span class="score-num ${scoreCls(c.total)}">${c.total}</span>
+                 <span class="score-num ${scoreCls(c.total)}" title="${c.composite_score != null && c.composite_score !== c.total ? `初面 ${c.total} · 综合指数 ${c.composite_score}` : `初面 ${c.total} 分`}">${c.total}</span>
                  <span class="tag ${recTagCls(c.recommendation)}">${esc(c.recommendation || "已评")}</span>
+                 ${c.composite_score != null && c.composite_score !== c.total ? `<small class="faint" style="font-size:11px">综合 ${c.composite_score}</small>` : ""}
                </div>`
             : isScoring
               ? `<span class="tag tag-blue">评分中…</span>`
               : `<span class="tag tag-red">评分失败</span>`;
 
-        const aiPct = c.ai_points != null ? Math.min(100, Math.round((Number(c.ai_points) / 50) * 100)) : 0;
-        const opsPct = c.ops_points != null ? Math.min(100, Math.round((Number(c.ops_points) / 30) * 100)) : 0;
-        const thPct = c.thinking_points != null ? Math.min(100, Math.round((Number(c.thinking_points) / 20) * 100)) : 0;
+        const rowMods = modulesForRecord(c);
+        const aiPct = c.ai_points != null ? Math.min(100, Math.round((Number(c.ai_points) / rowMods[0].max) * 100)) : 0;
+        const opsPct = c.ops_points != null ? Math.min(100, Math.round((Number(c.ops_points) / rowMods[1].max) * 100)) : 0;
+        const thPct = c.thinking_points != null ? Math.min(100, Math.round((Number(c.thinking_points) / rowMods[2].max) * 100)) : 0;
 
         const triHtml = !hasSub
-          ? `<span class="faint">待初面</span>`
+          ? `<span class="faint">待Agent面</span>`
           : c.total != null
             ? `<div class="tri-bars">
                  <div class="tri-row"><span>AI</span><div class="tri-track"><div class="tri-fill ai" style="width:${aiPct}%"></div></div><span>${r0(c.ai_points)}</span></div>
@@ -2614,7 +3278,7 @@
 
         const chLabel = CHANNEL[c.channel] || c.channel || "";
         const modelRaw = c.client_model ? `${c.client_model} · ${chLabel}` : `${chLabel}通道`;
-        const stKey = c.review_status || "new";
+        const stKey = getEffectiveStatus(c);
 
         const agentBlock = hasSub
           ? `<div class="agent-cell">
@@ -2626,23 +3290,36 @@
                <div class="agent-sub">${c.source === "resume_upload" ? "简历入库" : "待开始"}</div>
              </div>`;
 
-        const progressCell = hasSub
-          ? `<span class="tag ${STATUS_TAG[stKey] || ""}">${esc(STATUS[stKey] || stKey)}</span>`
-          : renderInterviewStageBadge(c);
+        const progressCell = renderCandidateStageBadge(c);
 
-        const timeMain = hasSub ? fmt(c.submitted_at) : fmt(c.issued_at);
-        const durShort = hasSub
-          ? c.duration_minutes != null
-            ? `${c.duration_minutes}分`
-            : ""
-          : c.session_status === "pending_claim"
-            ? "已建档"
-            : c.claimed_at
-              ? "已领码"
-              : "";
-        const timeTitle = hasSub
-          ? `${timeMain}${c.duration_minutes != null ? ` · 用时 ${c.duration_minutes} 分钟` : ""}`
-          : `${timeMain}${c.claimed_at ? ` · 领码 ${fmt(c.claimed_at)}` : ""}`;
+        const hasScheduleTime = (stKey === "first_pending" || stKey === "second_round") && Boolean(c.upcoming_schedule_at);
+        const timeMain = hasScheduleTime
+          ? fmt(c.upcoming_schedule_at)
+          : stKey === "rejected" && c.review_updated_at
+            ? fmt(c.review_updated_at)
+            : hasSub
+              ? fmt(c.submitted_at)
+              : fmt(c.issued_at);
+        const durShort = hasScheduleTime
+          ? stKey === "second_round"
+            ? "复试"
+            : "初试"
+          : stKey === "rejected"
+            ? c.reviewer || "已Pass"
+            : hasSub
+              ? c.duration_minutes != null
+                ? `${c.duration_minutes}分`
+                : ""
+              : c.session_status === "pending_claim"
+                ? "已建档"
+                : c.claimed_at
+                  ? "已领码"
+                  : "";
+        const timeTitle = hasScheduleTime
+          ? `面试日程：${fmtFull(c.upcoming_schedule_at)}`
+          : hasSub
+            ? `${fmt(c.submitted_at)}${c.duration_minutes != null ? ` · 用时 ${c.duration_minutes} 分钟` : ""}`
+            : `${fmt(c.issued_at)}${c.claimed_at ? ` · 领码 ${fmt(c.claimed_at)}` : ""}`;
 
         const atts = Array.isArray(c.attachments) ? c.attachments : [];
         const firstAtt = atts[0] || null;
@@ -2673,39 +3350,50 @@
              </div>`;
 
         return `<tr data-id="${c.id}" class="cand-row-clickable" tabindex="0">
-          <td>
+          <td class="td-id">
+            <span class="cand-id-badge tabular" title="简历编号 #${c.id}">${c.id}</span>
+          </td>
+          <td class="td-who">
             <div class="who-cell">
-              <div class="cand-avatar">${esc(initial)}${hasSub && stKey === "new" ? `<i class="unread-dot" title="新提交待处理"></i>` : ""}</div>
+              <div class="cand-avatar">${esc(initial)}${stKey === "agent_done" ? `<i class="unread-dot" title="已完成 Agent 面试待评估"></i>` : ""}</div>
               <div class="who-info">
                 <div class="who-name">
                   <span class="who-name-text" title="${esc(c.name)}">${esc(c.name)}</span>
-                  ${c.needs_review || warn ? `<span class="tag tag-warn" title="${esc((c.flags || []).map((f) => FLAG[f] || f).join("、"))}">复核</span>` : ""}
+                  ${
+                    c.manual_review_cleared
+                      ? `<span class="tag tag-good" title="已完成人工复核${c.manual_review_cleared_by ? ` · ${esc(c.manual_review_cleared_by)}` : ""}${c.manual_review_cleared_at ? ` · ${fmtFull(c.manual_review_cleared_at)}` : ""}">已复核</span>`
+                      : c.needs_review || warn
+                        ? `<span class="tag tag-warn" title="${esc((c.flags || []).map((f) => FLAG[f] || f).join("、"))}">复核</span>`
+                        : ""
+                  }
                 </div>
                 <div class="who-sub" title="${esc(c.code || "#" + c.id)}${c.job_title ? ` · ${esc(c.job_title)}` : ""}">${esc(c.code || "#" + c.id)}${state.jobs.length > 1 && c.job_title ? ` · <span style="color:var(--color-brand)">${esc(c.job_title)}</span>` : ""}</div>
               </div>
             </div>
           </td>
-          <td>
+          <td class="td-edu">
             <div class="edu-years-cell">
               ${renderEduPill(c.education)}
+              ${c.school ? renderSchoolPill(c.school) : ""}
               ${renderWorkYearsPill(c.work_years)}
             </div>
           </td>
-          <td>${agentBlock}</td>
-          <td>${scoreBlock}</td>
-          <td>${triHtml}</td>
-          <td class="track-cell">
+          <td class="td-age">${renderAgeCell(c.age)}</td>
+          <td class="td-agent">${agentBlock}</td>
+          <td class="td-score">${scoreBlock}</td>
+          <td class="td-tri">${triHtml}</td>
+          <td class="track-cell td-track">
             <div class="track-main">${hasSub ? esc(TRACK[c.track] || "未指定") : "<span class='faint'>–</span>"}</div>
             ${(c.bonus_tags || []).length ? `<div class="track-bonus">${c.bonus_tags.map((b) => `<span class="tag tag-blue">${esc(b)}</span>`).join("")}</div>` : ""}
           </td>
-          <td>${attBlock}</td>
-          <td>
+          <td class="td-att">${attBlock}</td>
+          <td class="td-progress">
             <div class="progress-time-cell" title="${esc(timeTitle)}">
               ${progressCell}
               <div class="time-sub">${timeMain}${durShort ? ` · ${durShort}` : ""}</div>
             </div>
           </td>
-          <td>
+          <td class="td-actions">
             <div class="row-actions">
               <button class="btn btn-sm btn-soft" type="button" data-preview-cand="${c.id}">预览</button>
               <button class="btn btn-sm" type="button" data-open-detail="${c.id}">详情</button>
@@ -2720,7 +3408,10 @@
       setTimeout(() => tbody.classList.remove("is-fresh"), 220);
     }
 
-    $("tableFootText").textContent = `当前显示 ${items.length} 位候选人`;
+    $("tableFootText").textContent = isAll
+      ? `共 ${items.length} 位候选人 · 当前显示全部`
+      : `共 ${items.length} 位候选人 · 显示第 ${startIdx + 1}–${endIdx} 位（第 ${state.page} / ${totalPages} 页）`;
+    renderListPagination(items.length, totalPages);
 
     document.querySelectorAll("#candRows tr[data-id]").forEach((tr) => {
       const id = Number(tr.dataset.id);
@@ -2770,6 +3461,287 @@
 
   // ==================== 候选人详情页 ====================
 
+  function buildResumeRadarSvg(dimensions) {
+    const dims = Array.isArray(dimensions) ? dimensions : [];
+    if (!dims.length) return `<div class="empty-state">解析简历后展示 5 维能力雷达图</div>`;
+
+    const W = 380;
+    const H = 300;
+    const cx = W / 2;
+    const cy = H / 2 + 6;
+    const R = 98;
+    const n = dims.length;
+
+    const pt = (idx, ratio) => {
+      const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / n;
+      return [cx + Math.cos(ang) * R * ratio, cy + Math.sin(ang) * R * ratio];
+    };
+
+    let web = "";
+    [0.2, 0.4, 0.6, 0.8, 1].forEach((r) => {
+      const pts = dims.map((_, i) => pt(i, r).map((v) => v.toFixed(1)).join(",")).join(" ");
+      web += `<polygon points="${pts}" fill="none" stroke="#e5e9f0" stroke-width="1"/>`;
+    });
+
+    let axes = "";
+    dims.forEach((d, i) => {
+      const [x, y] = pt(i, 1);
+      axes += `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#e9ecf1" stroke-width="1"/>`;
+      const [lx, ly] = pt(i, 1.24);
+      const anchor = Math.abs(lx - cx) < 14 ? "middle" : lx > cx ? "start" : "end";
+      const label = RESUME_DIM_SHORT[d.key] || d.label || d.key;
+      axes += `<text x="${lx.toFixed(1)}" y="${(ly + 2).toFixed(1)}" text-anchor="${anchor}" font-size="11.5" fill="#3d4657" font-weight="600">${esc(label)}</text>`;
+      axes += `<text x="${lx.toFixed(1)}" y="${(ly + 16).toFixed(1)}" text-anchor="${anchor}" font-size="10.5" fill="#0f62fe" font-weight="700">${Number(d.score ?? 0)}分</text>`;
+    });
+
+    const cPts = dims.map((d, i) => pt(i, Math.min(1, Math.max(0, Number(d.score || 0)) / 100)));
+    const polyStr = cPts.map((p) => p.map((v) => v.toFixed(1)).join(",")).join(" ");
+    const dots = cPts
+      .map((p, i) => {
+        const d = dims[i];
+        const col = RESUME_DIM_COLOR[d.key] || "#0f62fe";
+        const title = `${d.label}（权重 ${d.weight}%）：${d.score}/100 分`;
+        return `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="4.5" fill="${col}" stroke="#fff" stroke-width="2"><title>${esc(title)}</title></circle>`;
+      })
+      .join("");
+
+    return `
+      <svg class="chart-svg" viewBox="0 0 ${W} ${H}" style="max-width:390px" role="img" aria-label="简历 5 项核心维度雷达图">
+        ${web}
+        ${axes}
+        <polygon points="${polyStr}" fill="rgba(15,98,254,0.15)" stroke="#0f62fe" stroke-width="2.2" stroke-linejoin="round"/>
+        ${dots}
+      </svg>
+      <div class="chart-legend" style="justify-content:center">
+        <span class="chart-legend-item"><i class="legend-swatch" style="background:#0f62fe"></i>简历多维评估得分 (0–100)</span>
+      </div>
+    `;
+  }
+
+  function buildResumeAnalysisPanelHtml(c) {
+    const attachments = c.attachments || [];
+    if (state.detailAnalyzingCandId === c.id) {
+      return `<div class="ra-wrap">
+        ${buildResumeScanCardHtml({
+          id: `detail-${c.id}`,
+          filename: state.detailAnalyzeFilename || attachments[0]?.filename || "候选人简历",
+          size: attachments[0]?.size_bytes || 0,
+          startedAt: state.detailAnalyzeStartedAt || Date.now(),
+          subtitle: "正在提取 6 项核心指标（含年龄）并生成简历 5 维数据分析与打分…",
+        })}
+      </div>`;
+    }
+
+    const analysis = c.resume_analysis;
+    if (!analysis || !Array.isArray(analysis.dimensions) || !analysis.dimensions.length) {
+      if (c.resume_parse_status === "pending") {
+        return `<div class="ra-empty-cta">
+          <div>
+            <h4>正在自动解析候选人提交的简历并生成 AI 多维评估报告…</h4>
+            <p>系统已归档 ${attachments.length || 1} 份简历材料，后台正在提取 <b>学历、毕业院校、工作年限</b> 并围绕「${esc(c.job_title || "目标岗位")}」完成 5 维打分与面试交叉核验，页面每 5 秒自动刷新。</p>
+          </div>
+          <button type="button" class="btn" data-analyze-resume="1">立即手动解析</button>
+        </div>`;
+      }
+      if (attachments.length) {
+        return `<div class="ra-empty-cta">
+          <div>
+            <h4>已归档 ${attachments.length} 份简历附件，尚未生成 AI 多维评估报告</h4>
+            <p>点击右侧按钮，自动提取 <b>姓名、手机号、学历、学校、经验年限</b> 并围绕「${esc(c.job_title || "目标岗位")}」生成 5 维度数据分析与打分。</p>
+          </div>
+          <button type="button" class="btn btn-primary" data-analyze-resume="1">一键 AI 解析并打分</button>
+        </div>`;
+      }
+      return `<div class="ra-empty-cta">
+        <div>
+          <h4>暂未上传简历文件</h4>
+          <p>上传候选人简历（PDF / DOCX / 图片）后，系统将自动播放解析流程，补全 6 项核心指标（含年龄）并生成多维度简历数据分析与评分。</p>
+        </div>
+        <button type="button" class="btn btn-primary" data-trigger-detail-upload="1">上传简历并自动分析</button>
+      </div>`;
+    }
+
+    const score = Number(analysis.overall_score ?? c.resume_score ?? 0);
+    const r = 36;
+    const circ = 2 * Math.PI * r;
+    const offset = circ * (1 - Math.min(100, Math.max(0, score)) / 100);
+    const ringCol = scoreColor(score);
+    const dims = analysis.dimensions || [];
+    const listUl = (arr) =>
+      arr && arr.length ? `<ul class="insight-list">${arr.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<div class="faint">暂无</div>`;
+    const careerList = Array.isArray(analysis.career_highlights) ? analysis.career_highlights : [];
+    const skillTags = Array.isArray(analysis.skill_tags) ? analysis.skill_tags : [];
+
+    return `<div class="ra-wrap">
+      <div class="ra-hero">
+        <div class="ra-ring-box">
+          <div class="ra-ring-wrap">
+            <svg width="86" height="86" viewBox="0 0 86 86">
+              <circle cx="43" cy="43" r="${r}" fill="none" stroke="#e5ebf5" stroke-width="7"/>
+              <circle cx="43" cy="43" r="${r}" fill="none" stroke="${ringCol}" stroke-width="7"
+                stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+                stroke-linecap="round" transform="rotate(-90 43 43)"/>
+            </svg>
+            <div class="ra-ring-center">
+              <strong style="color:${ringCol}">${score}</strong>
+              <small>简历分</small>
+            </div>
+          </div>
+          <span class="tag ${resumeMatchTagCls(analysis.match_level)}">${esc(analysis.match_level || "已评估")}</span>
+        </div>
+
+        <div class="ra-hero-body">
+          <div class="ra-hero-title-row">
+            <h3>AI 简历多维数据分析与打分</h3>
+            <span class="ra-grade-badge ${resumeGradeCls(analysis.grade)}">${esc(analysis.grade || "A")} 级</span>
+            <span class="tag">锚定岗位：${esc(analysis.job_title || c.job_title || "GEO 运营")}</span>
+            ${analysis.method === "ai" ? `<span class="tag tag-blue">AI 评估${analysis.model ? ` · ${esc(analysis.model)}` : ""}</span>` : `<span class="tag">规则评估兜底</span>`}
+            ${
+              c.resume_parsed_data?.async_retry?.status === "queued" || c.resume_parsed_data?.async_retry?.status === "retrying"
+                ? `<span class="tag tag-blue">后台异步重试中（${Number(c.resume_parsed_data.async_retry.attempts || 0)}/${Number(c.resume_parsed_data.async_retry.max_attempts || 3)}）</span>`
+                : ""
+            }
+            ${analysis.failover_used ? `<span class="tag tag-purple">故障自动切换</span>` : ""}
+          </div>
+          <p class="ra-summary">${esc(analysis.summary || "已完成简历结构化解析与岗位适配评估。")}</p>
+          ${
+            c.resume_parsed_data?.async_retry?.status === "queued" || c.resume_parsed_data?.async_retry?.status === "retrying"
+              ? `<div class="review-callout-note is-retry" style="margin-bottom:10px">AI 简历识别上次暂未完成（${esc(c.resume_parsed_data.async_retry.last_error || "请求超时")}），系统已先保留规则兜底评估，并在后台自动异步重试（最多 ${Number(c.resume_parsed_data.async_retry.max_attempts || 3)} 次），成功后将自动升级为 AI 深度评估并刷新核验结果。</div>`
+              : c.resume_parsed_data?.async_retry?.status === "exhausted" && analysis.method !== "ai"
+                ? `<div class="review-callout-note" style="margin-bottom:10px">后台已完成 ${Number(c.resume_parsed_data.async_retry.max_attempts || 3)} 次异步重试但 AI 仍暂不可用（${esc(c.resume_parsed_data.async_retry.last_error || "请求超时")}），当前展示规则兜底结果，可点击右侧「重新 AI 评估简历」再次尝试。</div>`
+                : ""
+          }
+
+          <div class="ra-profile-strip" aria-label="简历提取核心 6 项指标">
+            <div class="ra-profile-metric"><span>姓名</span><strong title="${esc(c.name || "")}">${esc(c.name || "未填写")}</strong></div>
+            <div class="ra-profile-metric"><span>手机号</span><strong class="tabular" title="${esc(c.phone || c.contact || "")}">${esc(c.phone || c.contact || "未填写")}</strong></div>
+            <div class="ra-profile-metric"><span>最高学历</span><strong>${esc(c.education || "未填写")}</strong></div>
+            <div class="ra-profile-metric"><span>毕业院校</span><strong title="${esc(c.school || "")}">${esc(c.school || "未填写")}</strong></div>
+            <div class="ra-profile-metric"><span>经验年限</span><strong>${esc(c.work_years || "未填写")}</strong></div>
+            <div class="ra-profile-metric"><span>年龄</span><strong class="tabular">${esc(formatAgeText(c.age) || "未填写")}</strong></div>
+          </div>
+
+          ${
+            skillTags.length
+              ? `<div class="ra-skill-tags">${skillTags.map((s) => `<span class="ra-skill-tag">${esc(s)}</span>`).join("")}</div>`
+              : ""
+          }
+        </div>
+
+        <div class="ra-hero-actions">
+          ${
+            attachments.length
+              ? `<button type="button" class="btn btn-sm btn-soft" data-analyze-resume="1">重新 AI 评估简历</button>`
+              : `<button type="button" class="btn btn-sm btn-primary" data-trigger-detail-upload="1">上传新简历</button>`
+          }
+          <div class="ra-hero-meta">
+            ${analysis.analyzed_at || c.resume_analyzed_at ? `评估于 ${fmtFull(analysis.analyzed_at || c.resume_analyzed_at)}` : ""}
+            ${analysis.token_name ? `<br>线路：${esc(analysis.token_name)}` : ""}
+          </div>
+        </div>
+      </div>
+
+      <div class="analytics-grid">
+        <article class="ph-panel">
+          <div class="ph-panel-head">
+            <div class="ph-panel-title">
+              <h3>简历 5 维能力雷达图</h3>
+              <p>岗位匹配、项目实战、AI素养、背景潜力、简历表达综合画像</p>
+            </div>
+          </div>
+          <div class="ph-panel-body radar-wrap">
+            ${buildResumeRadarSvg(dims)}
+          </div>
+        </article>
+
+        <article class="ph-panel">
+          <div class="ph-panel-head">
+            <div class="ph-panel-title">
+              <h3>分项维度得分与事实依据</h3>
+              <p>加权汇总得出简历综合分（满分 100）</p>
+            </div>
+          </div>
+          <div class="ph-panel-body">
+            <div class="ra-dim-list">
+              ${dims
+                .map((d) => {
+                  const col = RESUME_DIM_COLOR[d.key] || "#0F62FE";
+                  const sc = Math.min(100, Math.max(0, Number(d.score || 0)));
+                  const lvlCls = d.level === "优" ? "tag-good" : d.level === "良" ? "tag-blue" : d.level === "中" ? "tag-warn" : "tag-red";
+                  return `<div class="ra-dim-card">
+                    <div class="ra-dim-head">
+                      <span class="ra-dim-name"><i class="dim-mod-dot" style="background:${col}"></i>${esc(d.label)} <span class="ra-dim-weight">权重 ${d.weight}%</span></span>
+                      <span class="ra-dim-score-wrap"><span class="tag ${lvlCls}">${esc(d.level || "")}</span><strong style="color:${col}">${sc}</strong><span class="faint">/ 100</span></span>
+                    </div>
+                    <div class="ra-dim-track"><div class="ra-dim-fill" style="width:${sc}%;background:${col}"></div></div>
+                    <div class="ra-dim-reason">${esc(d.reason || "")}</div>
+                    ${
+                      Array.isArray(d.evidence) && d.evidence.length
+                        ? `<div class="ra-dim-ev">${d.evidence.map((e) => `<span class="ra-dim-ev-chip">依据：${esc(e)}</span>`).join("")}</div>`
+                        : ""
+                    }
+                  </div>`;
+                })
+                .join("")}
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="ra-insights-grid">
+        <div class="ra-insight-box is-good">
+          <div class="ra-insight-head">
+            <h4>核心亮点</h4>
+            <span class="tag tag-good">${(analysis.highlights || []).length} 条</span>
+          </div>
+          ${listUl(analysis.highlights)}
+        </div>
+        <div class="ra-insight-box is-warn">
+          <div class="ra-insight-head">
+            <h4>风险与待核实点</h4>
+            <span class="tag tag-warn">${(analysis.risks || []).length} 条</span>
+          </div>
+          ${listUl(analysis.risks)}
+        </div>
+        <div class="ra-insight-box is-blue">
+          <div class="ra-insight-head">
+            <h4>推荐面试追问清单</h4>
+            ${(analysis.suggested_questions || []).length ? `<button type="button" class="copy-mini" data-copy-questions="1">复制全部</button>` : ""}
+          </div>
+          ${listUl(analysis.suggested_questions)}
+        </div>
+      </div>
+
+      ${
+        careerList.length
+          ? `<div class="ph-panel">
+              <div class="ph-panel-head">
+                <div class="ph-panel-title">
+                  <h3>关键履历摘要</h3>
+                  <p>AI 从简历中提炼的代表性工作 / 项目经历</p>
+                </div>
+              </div>
+              <div class="ph-panel-body">
+                <div class="ra-career-list">
+                  ${careerList
+                    .map(
+                      (item) => `<div class="ra-career-item">
+                        <div class="ra-career-period">${esc(item.period || "时间未标注")}</div>
+                        <div>
+                          <div class="ra-career-title">${esc([item.org, item.role].filter(Boolean).join(" · ") || "关键经历")}</div>
+                          <div class="ra-career-impact">${esc(item.impact || "")}</div>
+                        </div>
+                      </div>`,
+                    )
+                    .join("")}
+                </div>
+              </div>
+            </div>`
+          : ""
+      }
+    </div>`;
+  }
+
   function buildRadarSvg(dimensions, dimAvgs) {
     const dims = dimensions || [];
     if (!dims.length) return `<div class="empty-state">评分完成后展示维度雷达图</div>`;
@@ -2803,6 +3775,9 @@
       axes += `<text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="${anchor}" font-size="11" fill="#3d4657" font-weight="500">${esc(shortLabel)}</text>`;
     });
 
+    const isV2Scale = dims.some((d) => Number(d.scale_max || 5) > 5);
+    const scaleMax = isV2Scale ? 10 : 5;
+
     // Pool average polygon
     const hasBench = dimAvgs && Object.keys(dimAvgs).length > 0;
     let benchSvg = "";
@@ -2810,20 +3785,26 @@
       const bPts = dims
         .map((d, i) => {
           const avg = Number(dimAvgs[d.key] ?? 0);
-          return pt(i, Math.min(1, avg / 5)).map((v) => v.toFixed(1)).join(",");
+          const dMax = Number(d.scale_max || scaleMax);
+          const ratio = avg > dMax ? 1 : avg / dMax;
+          return pt(i, Math.min(1, Math.max(0, ratio))).map((v) => v.toFixed(1)).join(",");
         })
         .join(" ");
       benchSvg = `<polygon points="${bPts}" fill="rgba(154,163,178,0.12)" stroke="#9aa3b2" stroke-width="1.5" stroke-dasharray="4 3"/>`;
     }
 
     // Candidate polygon + nodes
-    const cPts = dims.map((d, i) => pt(i, Math.min(1, Number(d.score || 0) / 5)));
+    const cPts = dims.map((d, i) => {
+      const dMax = Number(d.scale_max || scaleMax);
+      return pt(i, Math.min(1, Number(d.score || 0) / dMax));
+    });
     const polyStr = cPts.map((p) => p.map((v) => v.toFixed(1)).join(",")).join(" ");
     const dots = cPts
       .map((p, i) => {
         const d = dims[i];
+        const dMax = Number(d.scale_max || scaleMax);
         const avg = dimAvgs?.[d.key];
-        const title = `${d.label}：${d.score}/5 分${avg != null ? `（整体均分 ${avg}）` : ""}`;
+        const title = `${d.label}：${d.score}/${dMax} 分${avg != null ? `（整体均分 ${avg}）` : ""}`;
         return `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="4" fill="#0f62fe" stroke="#fff" stroke-width="1.8"><title>${esc(title)}</title></circle>`;
       })
       .join("");
@@ -2837,7 +3818,7 @@
         ${dots}
       </svg>
       <div class="chart-legend" style="justify-content:center">
-        <span class="chart-legend-item"><i class="legend-swatch" style="background:#0f62fe"></i>当前候选人得分 (1–5)</span>
+        <span class="chart-legend-item"><i class="legend-swatch" style="background:#0f62fe"></i>当前候选人得分 (0–${scaleMax})</span>
         ${hasBench ? `<span class="chart-legend-item"><i class="legend-line" style="background:#9aa3b2"></i>候选人池均分</span>` : ""}
       </div>
     `;
@@ -2881,42 +3862,97 @@
   }
 
   function buildProgressSteps(c) {
-    const st = c.review_status || "new";
+    const st = getEffectiveStatus(c);
     const hasSub = c.has_submission !== undefined ? Boolean(c.has_submission) : true;
     const scored = c.total != null;
     const scoreFailed = c.session_status === "score_failed";
+    const rStage = st === "rejected" ? getRejectStageKey(c) : null;
+    const revMeta = c.reviewer ? `${c.reviewer} · ${fmt(c.review_updated_at)}` : fmt(c.review_updated_at) || "已更新";
 
-    const s1 = !hasSub && c.session_status === "pending_claim"
-      ? { label: "简历已建档", cls: "active", time: fmt(c.issued_at) || "等待候选人领码", idx: "1" }
-      : { label: c.source === "resume_upload" ? "简历入库/已领码" : "领取面试码", cls: "done", time: fmt(c.claimed_at || c.issued_at) || "已完成", idx: "✓" };
-    const s2 = !hasSub
-      ? c.session_status === "started"
-        ? { label: "AI 初面进行中", cls: "active", time: fmt(c.started_at) || "进行中", idx: "2" }
-        : { label: "等待 AI 初面", cls: "", time: "尚未开始", idx: "2" }
-      : {
-          label: "完成 AI 初面",
-          cls: "done",
-          time: c.started_at ? fmt(c.started_at) : "已提交",
-          idx: "✓",
-        };
-    const s3 = !hasSub
-      ? { label: "AI 评分", cls: "", time: "提交后自动评分", idx: "3" }
-      : scored
-        ? { label: "AI 评分完成", cls: "done", time: `${c.total} 分 · ${fmt(c.scored_at)}`, idx: "✓" }
-        : scoreFailed
-          ? { label: "评分失败", cls: "reject", time: "可点击重新评分", idx: "!" }
-          : { label: "AI 评分中", cls: "active", time: "自动刷新中…", idx: "3" };
+    // Step 1: 简历入库 / 领码
+    let s1 = {
+      label: c.source === "resume_upload" ? "简历入库" : "领取面试码",
+      cls: "done",
+      time:
+        c.resume_score != null
+          ? `简历分 ${c.resume_score} · ${fmt(c.issued_at)}`
+          : fmt(c.claimed_at || c.issued_at) || "已完成",
+      idx: "✓",
+    };
+    if (rStage === "resume") {
+      s1 = { label: "简历Pass", cls: "reject", time: revMeta, idx: "×" };
+    } else if (!hasSub && st === "pending_agent" && c.session_status === "pending_claim") {
+      s1 = {
+        label: "简历入库",
+        cls: "active",
+        time: c.resume_score != null ? `简历分 ${c.resume_score} · 待领码` : fmt(c.issued_at) || "等待领码",
+        idx: "1",
+      };
+    }
 
-    let s4 = { label: "负责人评估", cls: hasSub ? "active" : "", time: hasSub ? "待处理" : "未开始", idx: "4" };
-    if (st === "invite") s4 = { label: "已安排约面", cls: "done", time: c.reviewer ? `${c.reviewer} · ${fmt(c.review_updated_at)}` : fmt(c.review_updated_at), idx: "✓" };
-    else if (st === "hold") s4 = { label: "评估待定", cls: "warn", time: c.reviewer ? `${c.reviewer} · ${fmt(c.review_updated_at)}` : "待进一步确认", idx: "…" };
-    else if (st === "reject") s4 = { label: "暂不推进", cls: "reject", time: c.reviewer ? `${c.reviewer} · ${fmt(c.review_updated_at)}` : "已终止", idx: "×" };
-    else if (st === "hired") s4 = { label: "面试通过", cls: "done", time: fmt(c.review_updated_at) || "已完成", idx: "✓" };
+    // Step 2: Agent 面试
+    let s2 = { label: "Agent 面试", cls: "", time: "尚未开始", idx: "2" };
+    if (rStage === "resume") {
+      s2 = { label: "Agent 面试", cls: "", time: hasSub ? `后续补交 · ${scored ? `${c.total}分` : "已提交"}` : "未进入", idx: "2" };
+    } else if (rStage === "agent_done") {
+      s2 = { label: "Agent面Pass", cls: "reject", time: scored ? `${c.total} 分 · ${revMeta}` : revMeta, idx: "×" };
+    } else if (!hasSub) {
+      if (st === "pending_agent") {
+        s2 =
+          c.session_status === "started"
+            ? { label: "Agent 面试中", cls: "active", time: fmt(c.started_at) || "进行中", idx: "2" }
+            : { label: "待Agent面", cls: "active", time: c.session_status === "issued" ? "已领码待开始" : "待领码", idx: "2" };
+      } else {
+        s2 = { label: "Agent 面试", cls: "skipped", time: "跳过（直进初试）", idx: "–" };
+      }
+    } else if (scoreFailed) {
+      s2 = { label: "Agent 评分失败", cls: "warn", time: "可点击重新评分", idx: "!" };
+    } else if (!scored) {
+      s2 = { label: "Agent 评分中", cls: "active", time: fmt(c.submitted_at) || "自动评分中…", idx: "2" };
+    } else if (st === "agent_done") {
+      s2 = { label: "已Agent面", cls: "active", time: `${c.total} 分 · 待筛初试`, idx: "✓" };
+    } else {
+      s2 = { label: "已Agent面", cls: "done", time: `${c.total} 分 · ${fmt(c.scored_at || c.submitted_at)}`, idx: "✓" };
+    }
 
-    let s5 = { label: "录用决策", cls: "", time: "未开始", idx: "5" };
-    if (st === "hired") s5 = { label: "已确认录用", cls: "done", time: c.reviewer ? `${c.reviewer} · ${fmt(c.review_updated_at)}` : "已录用", idx: "✓" };
-    else if (st === "invite") s5 = { label: "等待面评结果", cls: "active", time: "推进中", idx: "5" };
-    else if (st === "reject") s5 = { label: "流程已结束", cls: "reject", time: "暂不推进", idx: "×" };
+    // Step 3: 初试
+    let s3 = { label: "初试", cls: "", time: "未开始", idx: "3" };
+    if (rStage === "first_pending") {
+      s3 = { label: "初试前Pass", cls: "reject", time: revMeta, idx: "×" };
+    } else if (rStage === "first_done") {
+      s3 = { label: "初试Pass", cls: "reject", time: revMeta, idx: "×" };
+    } else if (st === "first_pending") {
+      s3 = { label: hasUpcomingSchedule(c) ? "已约初试" : "待初试", cls: "active", time: revMeta, idx: "3" };
+    } else if (st === "first_done") {
+      s3 = { label: "已初试", cls: "active", time: `${revMeta} · 待定复试/录用`, idx: "✓" };
+    } else if (st === "second_round" || st === "hired" || rStage === "second_round") {
+      s3 = { label: "已初试", cls: "done", time: "初试通过", idx: "✓" };
+    }
+
+    // Step 4: 复试
+    let s4 = { label: "复试", cls: "", time: "未开始", idx: "4" };
+    if (rStage === "second_round") {
+      s4 = { label: "复试Pass", cls: "reject", time: revMeta, idx: "×" };
+    } else if (st === "second_round") {
+      s4 = { label: hasUpcomingSchedule(c) ? "已约复试" : "复试中", cls: "active", time: revMeta, idx: "4" };
+    } else if (st === "hired") {
+      const hadSecond = (c.timeline || []).some(
+        (ev) =>
+          ev.action === "review_status" &&
+          (ev.detail?.status === "second_round" || ev.detail?.previous_status === "second_round"),
+      );
+      s4 = hadSecond
+        ? { label: "复试通过", cls: "done", time: "已完成", idx: "✓" }
+        : { label: "复试", cls: "skipped", time: "初试后直录", idx: "–" };
+    }
+
+    // Step 5: 录用决策
+    let s5 = { label: "录用", cls: "", time: "未开始", idx: "5" };
+    if (st === "hired") {
+      s5 = { label: "已录用", cls: "done", time: revMeta, idx: "✓" };
+    } else if (st === "rejected") {
+      s5 = { label: "暂不推进", cls: "", time: REJECT_STAGE[rStage] || "流程终止", idx: "–" };
+    }
 
     return [s1, s2, s3, s4, s5]
       .map(
@@ -2928,11 +3964,394 @@
       .join("");
   }
 
+  const REVIEW_FLAG_KEYS = ["resume_mismatch", "inconsistent", "possible_ai_written", "prompt_injection", "nonce_mismatch"];
+
+  function buildReviewCalloutHtml(c) {
+    const flags = Array.isArray(c.flags) ? c.flags : [];
+    const triggerFlags = flags.filter((f) => REVIEW_FLAG_KEYS.includes(f));
+    const isCleared = Boolean(c.manual_review_cleared);
+    if (!c.needs_review && !c.raw_needs_review && !isCleared && !triggerFlags.length) return "";
+
+    const out = c.llm_output || {};
+    const sig = c.signals || {};
+    const concerns = Array.isArray(out.concerns) ? out.concerns.map((s) => String(s || "").trim()).filter(Boolean) : [];
+    const liveQs = Array.isArray(out.live_interview_questions)
+      ? out.live_interview_questions.map((s) => String(s || "").trim()).filter(Boolean)
+      : [];
+    const attachments = Array.isArray(c.attachments) ? c.attachments : [];
+    const hasSub = c.has_submission !== undefined ? Boolean(c.has_submission) : Boolean(c.submission);
+    const hasResumeMismatch = flags.includes("resume_mismatch");
+    const isHeuristicResume =
+      c.resume_parse_status === "fallback" || (c.resume_analysis && c.resume_analysis.method === "heuristic");
+    const asyncRetry = c.resume_parsed_data?.async_retry || null;
+    const isRetrying = asyncRetry && (asyncRetry.status === "queued" || asyncRetry.status === "retrying");
+
+    // 1. 优先筛选与矛盾/一致性/真实性相关的疑点，方便 HR 一眼定位核实点
+    const conflictRe = /简历|标签|不一致|矛盾|自述|夸大|代写|模板|真实|诱导|注入|操盘|年限|学历|核实/;
+    const prioritizedConcerns = [
+      ...concerns.filter((x) => conflictRe.test(x)),
+      ...concerns.filter((x) => !conflictRe.test(x)),
+    ].slice(0, 3);
+
+    const leadParts = [];
+    if (hasResumeMismatch) {
+      leadParts.push("系统在交叉核验「上传简历解析摘要」与「AI 初面自述原话」时发现不一致");
+    }
+    if (flags.includes("inconsistent")) {
+      leadParts.push("初面回答前后表述存在矛盾");
+    }
+    if (flags.includes("possible_ai_written")) {
+      leadParts.push("回答风格偏模板化，疑似存在 AI 代写痕迹");
+    }
+    if (flags.includes("prompt_injection")) {
+      const hits = Array.isArray(sig.prompt_injection) && sig.prompt_injection.length ? `（命中片段：${sig.prompt_injection.join("；")}）` : "";
+      leadParts.push(`回答或简历材料中检测到疑似诱导评分表述${hits}`);
+    }
+    if (flags.includes("nonce_mismatch")) {
+      leadParts.push("提交的会话校验凭证（Nonce）与开始面试接口不匹配");
+    }
+
+    let bodyHtml = "";
+    if (prioritizedConcerns.length === 0) {
+      const plainText = leadParts.length
+        ? `${leadParts.join("；")}，建议 HR 结合面试原话与原始简历人工核实。`
+        : "系统检测到需要人工复核的风险标记，建议 HR 结合面试原话与原始简历重点核实。";
+      bodyHtml = `<p>${esc(plainText)}</p>`;
+    } else if (prioritizedConcerns.length === 1) {
+      bodyHtml = `<p>${esc(leadParts.length ? `${leadParts.join("；")}：` : "")}${esc(prioritizedConcerns[0])}</p>`;
+    } else {
+      const introText = leadParts.length
+        ? `${leadParts.join("；")}，建议 HR 结合以下具体疑点人工核实：`
+        : "系统检测到需要人工复核的风险标记，建议 HR 结合以下疑点重点核实：";
+      bodyHtml = `<p>${esc(introText)}</p><ul class="review-callout-list">${prioritizedConcerns.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>`;
+    }
+
+    // 2. 如果是简历与自述不符且简历本身走的是规则兜底解析，给出明确的防误报诊断提示
+    let diagnosticHtml = "";
+    if (hasResumeMismatch && isHeuristicResume) {
+      if (isRetrying) {
+        diagnosticHtml = `<div class="review-callout-note is-retry"><strong>系统诊断（自动重试中）：</strong>该候选人简历此前 AI 识别未完成，当前为「规则兜底解析」（按关键词粗匹配的技能标签可能偏宽）。后台正在自动异步重试 AI 深度解析（第 ${Number(asyncRetry.attempts || 0)}/${Number(asyncRetry.max_attempts || 3)} 次），成功后将自动刷新简历评估与核验结论。</div>`;
+      } else {
+        const parseWarn = Array.isArray(c.resume_parsed_data?.warnings)
+          ? c.resume_parsed_data.warnings.find((w) => /超时|不可用|兜底/.test(String(w)))
+          : "";
+        const retryActionHint = attachments.length ? "建议核对原始简历附件，或点击右侧「重新 AI 评估简历」后再确认。" : "建议核对原始简历信息后再确认。";
+        diagnosticHtml = `<div class="review-callout-note"><strong>系统诊断（注意核查是否误报）：</strong>该候选人简历当前为「规则兜底解析」${parseWarn ? `（${esc(parseWarn)}）` : ""}，系统按关键词粗匹配的技能标签可能偏宽（如仅在求职意向或背景描述中顺带提及即命中），<strong>未必代表候选人造假</strong>。${retryActionHint}</div>`;
+      }
+    } else if (hasResumeMismatch && c.resume_parse_status === "pending") {
+      diagnosticHtml = `<div class="review-callout-note is-retry"><strong>系统提示：</strong>后台正在自动解析简历，完成后将同步更新交叉核验结果。</div>`;
+    }
+
+    // 3. 挑出最相关的一条面试核实追问
+    const verifyQuestion =
+      liveQs.find((q) => /简历|标签|一致|矛盾|操盘|真实|角色/.test(q)) || (hasResumeMismatch ? liveQs[0] : "");
+    const askHtml = verifyQuestion
+      ? `<div class="review-callout-ask"><strong>建议核实追问：</strong>${esc(verifyQuestion)}</div>`
+      : "";
+
+    const actionBtns = [];
+    if (!isCleared && hasResumeMismatch && isHeuristicResume && attachments.length) {
+      const busy = state.detailAnalyzingCandId === c.id;
+      actionBtns.push(
+        `<button type="button" class="btn btn-sm btn-soft" data-analyze-resume="1"${busy ? " disabled" : ""}>${busy ? "AI 评估中…" : "重新 AI 评估简历"}</button>`,
+      );
+    }
+    if (attachments.length) {
+      actionBtns.push(`<button type="button" class="btn btn-sm" data-jump-detail-tab="resume">查看原始简历</button>`);
+    }
+    if (hasSub) {
+      actionBtns.push(`<button type="button" class="btn btn-sm" data-jump-detail-tab="qa">查看面试原话</button>`);
+    }
+    if (isCleared) {
+      actionBtns.push(`<button type="button" class="btn btn-sm" data-manual-review="reopen">恢复需复核</button>`);
+    } else {
+      actionBtns.push(`<button type="button" class="btn btn-sm btn-review-confirm" data-manual-review="clear">✓ 已完成人工复核</button>`);
+    }
+
+    const triggerTagsHtml = triggerFlags
+      .map((f) => `<span class="tag ${isCleared ? "" : "tag-warn"}">${esc(FLAG[f] || f)}</span>`)
+      .join("");
+
+    if (isCleared) {
+      const metaText = [
+        c.manual_review_cleared_by ? `${esc(c.manual_review_cleared_by)} 核实` : "已人工核实",
+        c.manual_review_cleared_at ? `于 ${fmtFull(c.manual_review_cleared_at)}` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return `<div class="review-callout is-cleared" role="region" aria-label="已完成人工复核说明">
+        <div class="review-callout-head">
+          <div class="review-callout-title">
+            <span class="review-callout-icon is-cleared" aria-hidden="true">✓</span>
+            <span>已完成人工复核</span>
+            <span class="tag tag-good">已移出人工复核列表</span>
+            ${triggerTagsHtml}
+          </div>
+          ${actionBtns.length ? `<div class="review-callout-actions">${actionBtns.join("")}</div>` : ""}
+        </div>
+        <div class="review-callout-meta">${metaText} · 原始 AI 风险疑点已归档保留供追溯</div>
+        <details class="review-callout-archive">
+          <summary>展开查看原 AI 风险提示与核实疑点</summary>
+          <div class="review-callout-archive-body">
+            <div class="review-callout-body">${bodyHtml}</div>
+            ${diagnosticHtml}
+            ${askHtml}
+          </div>
+        </details>
+      </div>`;
+    }
+
+    return `<div class="review-callout" role="region" aria-label="人工复核核实说明">
+      <div class="review-callout-head">
+        <div class="review-callout-title">
+          <span class="review-callout-icon" aria-hidden="true">!</span>
+          <span>需人工复核 · 核实说明</span>
+          ${triggerTagsHtml}
+        </div>
+        ${actionBtns.length ? `<div class="review-callout-actions">${actionBtns.join("")}</div>` : ""}
+      </div>
+      <div class="review-callout-body">${bodyHtml}</div>
+      ${diagnosticHtml}
+      ${askHtml}
+    </div>`;
+  }
+
+  function buildRejectCalloutHtml(c) {
+    if (getEffectiveStatus(c) !== "rejected") return "";
+    const rKey = getRejectStageKey(c);
+    const rLabel = REJECT_STAGE[rKey] || "暂不推进";
+    const hasSub = c.has_submission !== undefined ? Boolean(c.has_submission) : false;
+    const revTxt = c.reviewer ? `${esc(c.reviewer)} 标记于 ${fmtFull(c.review_updated_at)}` : "已终止推进";
+    const postSubTip =
+      rKey === "resume" && hasSub
+        ? `<span class="tag tag-blue">后续补交了 Agent 面试${c.total != null ? `（${c.total} 分）` : ""}</span>`
+        : "";
+    return `<div class="reject-callout" role="status">
+      <div class="reject-callout-main">
+        <span class="tag tag-red">暂不推进 · ${esc(rLabel)}</span>
+        <span class="reject-callout-sub">${revTxt}</span>
+        ${postSubTip}
+      </div>
+      ${c.notes ? `<span class="reject-callout-sub" title="${esc(c.notes)}">备注：${esc(String(c.notes).slice(0, 80))}${String(c.notes).length > 80 ? "…" : ""}</span>` : ""}
+    </div>`;
+  }
+
+  function buildDecisionActionsHtml(c, mode) {
+    const stKey = getEffectiveStatus(c);
+    const hasSub = c.has_submission !== undefined ? Boolean(c.has_submission) : true;
+    const statusAttr = mode === "preview" ? "data-pv-status" : "data-set-status";
+    const restoreAttr = mode === "preview" ? "data-pv-restore" : "data-set-restore";
+    const selectId = mode === "preview" ? "pvStageSelect" : "detailStageSelect";
+    const schedBtnId = mode === "preview" ? "pvOpenSched" : "openSchedBtn";
+    const schedLabel = stKey === "first_done" || stKey === "second_round" ? "安排复试日程" : "安排初试日程";
+    const btns = [];
+
+    if (stKey === "pending_agent") {
+      btns.push(`<button class="btn btn-sm" type="button" ${statusAttr}="first_pending">直进初试</button>`);
+      btns.push(`<button class="btn btn-sm btn-soft" type="button" id="${schedBtnId}">${schedLabel}</button>`);
+      btns.push(`<button class="btn btn-sm on-red" type="button" ${statusAttr}="rejected">本轮 Pass</button>`);
+    } else if (stKey === "agent_done") {
+      btns.push(`<button class="btn btn-sm btn-primary" type="button" ${statusAttr}="first_pending">进入初试</button>`);
+      btns.push(`<button class="btn btn-sm btn-soft" type="button" id="${schedBtnId}">${schedLabel}</button>`);
+      btns.push(`<button class="btn btn-sm on-red" type="button" ${statusAttr}="rejected">本轮 Pass</button>`);
+    } else if (stKey === "first_pending") {
+      btns.push(`<button class="btn btn-sm btn-primary" type="button" ${statusAttr}="first_done">标记已初试</button>`);
+      btns.push(`<button class="btn btn-sm btn-soft" type="button" id="${schedBtnId}">${schedLabel}</button>`);
+      btns.push(`<button class="btn btn-sm on-red" type="button" ${statusAttr}="rejected">本轮 Pass</button>`);
+    } else if (stKey === "first_done") {
+      btns.push(`<button class="btn btn-sm btn-primary" type="button" ${statusAttr}="second_round">进入复试</button>`);
+      btns.push(`<button class="btn btn-sm on-green" type="button" ${statusAttr}="hired">确认录用</button>`);
+      btns.push(`<button class="btn btn-sm btn-soft" type="button" id="${schedBtnId}">${schedLabel}</button>`);
+      btns.push(`<button class="btn btn-sm on-red" type="button" ${statusAttr}="rejected">本轮 Pass</button>`);
+    } else if (stKey === "second_round") {
+      btns.push(`<button class="btn btn-sm btn-primary" type="button" ${statusAttr}="hired">确认录用</button>`);
+      btns.push(`<button class="btn btn-sm btn-soft" type="button" id="${schedBtnId}">${schedLabel}</button>`);
+      btns.push(`<button class="btn btn-sm on-red" type="button" ${statusAttr}="rejected">本轮 Pass</button>`);
+    } else if (stKey === "hired") {
+      btns.push(`<span class="tag tag-purple">✓ 已确认录用</span>`);
+    } else if (stKey === "rejected") {
+      const targetLbl = getRestoreStageLabel(c);
+      btns.push(`<button class="btn btn-sm btn-primary" type="button" ${restoreAttr}="1">恢复到「${esc(targetLbl)}」</button>`);
+    }
+
+    const stageSelect = `<select id="${selectId}" class="stage-select-inline" aria-label="手动调整招聘阶段" title="手动切换或回退招聘阶段">
+      <option value="">调整阶段…</option>
+      ${STAGE_SELECT_OPTIONS.filter((opt) => {
+        if (opt.value === "pending_agent") return !hasSub;
+        if (opt.value === "agent_done") return hasSub;
+        return true;
+      })
+        .map((opt) => `<option value="${opt.value}"${opt.value === stKey ? " disabled" : ""}>切换至：${opt.label}</option>`)
+        .join("")}
+    </select>`;
+
+    const deleteBtn =
+      mode === "detail" && !hasSub
+        ? `<button class="btn btn-sm btn-danger" type="button" id="deleteIntakeCandBtn">删除预建档</button>`
+        : "";
+
+    return `${btns.join("")}${stageSelect}${deleteBtn}`;
+  }
+
+  function bindDecisionControls(c, mode) {
+    const statusAttr = mode === "preview" ? "data-pv-status" : "data-set-status";
+    const restoreAttr = mode === "preview" ? "data-pv-restore" : "data-set-restore";
+    const selectId = mode === "preview" ? "pvStageSelect" : "detailStageSelect";
+
+    document.querySelectorAll(`[${statusAttr}]`).forEach((btn) => {
+      btn.onclick = async () => {
+        const nextStatus = btn.getAttribute(statusAttr);
+        btn.disabled = true;
+        try {
+          const res = await api(`/candidates/${c.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: nextStatus }),
+          });
+          const toastLabel =
+            nextStatus === "rejected"
+              ? REJECT_STAGE[res?.rejected_stage] || "暂不推进"
+              : STATUS[res?.status || nextStatus] || nextStatus;
+          showToast(nextStatus === "rejected" ? `已标记「${toastLabel}」` : `已推进至「${toastLabel}」`);
+          await refreshAll(true);
+        } catch (err) {
+          showToast(err.message);
+          btn.disabled = false;
+        }
+      };
+    });
+
+    document.querySelectorAll(`[${restoreAttr}]`).forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const res = await api(`/candidates/${c.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ restore: true }),
+          });
+          showToast(`已恢复推进至「${STATUS[res?.status] || "原环节"}」`);
+          await refreshAll(true);
+        } catch (err) {
+          showToast(err.message);
+          btn.disabled = false;
+        }
+      };
+    });
+
+    const stageSel = $(selectId);
+    if (stageSel) {
+      stageSel.onchange = async () => {
+        const nextStatus = stageSel.value;
+        if (!nextStatus) return;
+        stageSel.disabled = true;
+        try {
+          const res = await api(`/candidates/${c.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: nextStatus }),
+          });
+          const toastLabel =
+            nextStatus === "rejected"
+              ? REJECT_STAGE[res?.rejected_stage] || "暂不推进"
+              : STATUS[res?.status || nextStatus] || nextStatus;
+          showToast(`已调整阶段为「${toastLabel}」`);
+          await refreshAll(true);
+        } catch (err) {
+          showToast(err.message);
+          stageSel.value = "";
+          stageSel.disabled = false;
+        }
+      };
+    }
+  }
+
+  function setDetailAnchorActive(navKey) {
+    state.detailActiveNav = navKey;
+    const nav = document.querySelector("#detailView .detail-anchor-nav");
+    if (!nav) return;
+    let activeBtn = null;
+    nav.querySelectorAll(".detail-anchor-btn[data-detail-nav]").forEach((btn) => {
+      const isOn = btn.dataset.detailNav === navKey;
+      btn.classList.toggle("on", isOn);
+      if (isOn) {
+        btn.setAttribute("aria-current", "location");
+        activeBtn = btn;
+      } else {
+        btn.removeAttribute("aria-current");
+      }
+    });
+    if (activeBtn && nav.scrollWidth > nav.clientWidth + 2) {
+      const navRect = nav.getBoundingClientRect();
+      const btnRect = activeBtn.getBoundingClientRect();
+      if (btnRect.left < navRect.left + 8) {
+        nav.scrollLeft -= navRect.left + 8 - btnRect.left;
+      } else if (btnRect.right > navRect.right - 8) {
+        nav.scrollLeft += btnRect.right - (navRect.right - 8);
+      }
+    }
+  }
+
+  function scrollToDetailSection(el, { toTop = false } = {}) {
+    if (toTop) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    if (!el) return;
+    const toolbarH = document.querySelector(".shell-toolbar")?.offsetHeight || 60;
+    const topbarH = document.querySelector("#detailView .detail-topbar")?.offsetHeight || 58;
+    const offset = toolbarH + topbarH + 8;
+    const targetY = Math.max(0, window.scrollY + el.getBoundingClientRect().top - offset);
+    window.scrollTo({ top: targetY, behavior: "smooth" });
+  }
+
+  function switchDetailTab(tabName) {
+    state.detailTab = tabName;
+    const panel = $("detailTabsPanel");
+    if (!panel) return;
+    let activeBtn = null;
+    panel.querySelectorAll(".detail-tab-btn[data-tab]").forEach((btn) => {
+      const on = btn.dataset.tab === tabName;
+      btn.classList.toggle("on", on);
+      if (on) activeBtn = btn;
+    });
+    if (activeBtn) {
+      activeBtn.scrollIntoView?.({ behavior: "smooth", block: "nearest", inline: "center" });
+    }
+    panel.querySelectorAll(".tab-pane[data-tab-pane]").forEach((pane) => {
+      pane.classList.toggle("hide", pane.dataset.tabPane !== tabName);
+    });
+  }
+
+  function syncDetailStickyNav() {
+    if (state.view !== "detail") return;
+    const topbar = document.querySelector("#detailView .detail-topbar");
+    if (!topbar) return;
+    const toolbarH = document.querySelector(".shell-toolbar")?.offsetHeight || 60;
+    const topbarRect = topbar.getBoundingClientRect();
+    const isStuck = window.scrollY > 12 && topbarRect.top <= toolbarH + 2;
+    topbar.classList.toggle("is-stuck", isStuck);
+
+    if (Date.now() < state.detailNavLockUntil) return;
+
+    const anchorLine = toolbarH + topbar.offsetHeight + 40;
+    const tabsPanel = $("detailTabsPanel");
+    const resumeEvalSec = $("detailSectionResumeEval");
+    const nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24;
+
+    if (tabsPanel && (tabsPanel.getBoundingClientRect().top <= anchorLine || nearBottom)) {
+      setDetailAnchorActive(state.detailTab || "score");
+    } else if (resumeEvalSec && resumeEvalSec.getBoundingClientRect().top <= anchorLine) {
+      setDetailAnchorActive("resume_eval");
+    } else {
+      setDetailAnchorActive("hero");
+    }
+  }
+
   function renderDetail() {
     const c = state.current;
     if (!c) return;
     const hasSub = c.has_submission !== undefined ? Boolean(c.has_submission) : true;
-    if (!hasSub && state.detailTab === "score") {
+    if (!state.detailTab) {
+      state.detailTab = hasSub ? "score" : "resume";
+    } else if (!hasSub && state.detailTab === "resume_eval") {
       state.detailTab = "resume";
     }
     const sub = c.submission || { context: {}, qa: [], supplements: {}, client: {} };
@@ -2942,7 +4361,7 @@
     const attachments = c.attachments || [];
     const works = sub.supplements?.works || [];
     const scored = c.total != null;
-    const stKey = c.review_status || "new";
+    const stKey = getEffectiveStatus(c);
 
     // Prev / Next in current list
     const idx = state.items.findIndex((x) => x.id === c.id);
@@ -2965,9 +4384,10 @@
       .map((f) => `<span class="tag ${f === "paste" || f === "track_changed" ? "" : "tag-warn"}">${esc(FLAG[f] || f)}</span>`)
       .join("");
 
-    // Module gauges
+    // Module gauges (兼容 v1 50/30/20 与 v2.1 40/42/18)
+    const activeModules = modulesForRecord(c);
     const moduleGaugesHtml = scored
-      ? MODULES.map((m) => {
+      ? activeModules.map((m) => {
           const val = Number(c[m.field] ?? 0);
           const avg = bench[m.bench] != null ? Number(bench[m.bench]) : null;
           const pctW = Math.min(100, Math.round((val / m.max) * 100));
@@ -2986,18 +4406,20 @@
         }).join("")
       : `<div class="empty-state">评分完成后展示三大模块得分对比</div>`;
 
-    // 11-dimension bar chart
+    // 11-dimension bar chart (兼容 0-10 与 1-5)
     const dimBarsHtml = scored
       ? `<div class="dim-bars-grid">${(c.dimensions || [])
           .map((d) => {
-            const mod = MODULES.find((m) => m.key === d.module) || MODULES[0];
-            const w = Math.min(100, Math.round((Number(d.score || 0) / 5) * 100));
+            const mod = activeModules.find((m) => m.key === d.module) || activeModules[0];
+            const dMax = Number(d.scale_max || 5);
+            const w = Math.min(100, Math.round((Number(d.score || 0) / dMax) * 100));
             const avg = bench.dim_avgs?.[d.key];
-            const avgW = avg != null ? Math.min(100, Math.round((Number(avg) / 5) * 100)) : null;
-            return `<div class="dim-chart-item" data-jump-dim="${esc(d.key)}" title="点击展开该维度原话证据与评语">
+            const avgW = avg != null ? Math.min(100, Math.round((Number(avg) / dMax) * 100)) : null;
+            const tierMeta = d.evidence_tier ? EVIDENCE_TIER_BADGE[d.evidence_tier] : null;
+            return `<div class="dim-chart-item" data-jump-dim="${esc(d.key)}" title="点击展开该维度原子核查、原话证据与反证">
               <div class="dim-chart-top">
-                <span class="dim-chart-label"><i class="dim-mod-dot" style="background:${mod.color}"></i>${esc(d.label)} <span class="faint">${d.weight}%</span></span>
-                <span class="dim-chart-val">${d.score} / 5 ${avg != null ? `<small>均 ${avg}</small>` : ""}</span>
+                <span class="dim-chart-label"><i class="dim-mod-dot" style="background:${mod.color}"></i>${esc(d.label)} <span class="faint">${d.weight}%</span>${tierMeta ? ` <span class="v2-mini-tier ${tierMeta.cls}">${esc(tierMeta.label.split(" ")[0])}</span>` : ""}</span>
+                <span class="dim-chart-val">${r1(d.score)} / ${dMax} ${avg != null ? `<small>均 ${avg}</small>` : ""}</span>
               </div>
               <div class="dim-chart-track">
                 <div class="dim-chart-fill" style="width:${w}%;background:${mod.color}"></div>
@@ -3012,10 +4434,86 @@
     const listUl = (arr) =>
       arr && arr.length ? `<ul class="insight-list">${arr.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<div class="faint">暂无</div>`;
 
+    const cv = c.cross_verification || out.cross_verification || null;
+    const crossVerifyCardHtml = cv
+      ? (() => {
+          const rows = [
+            { label: "时间线与年限", item: cv.timeline_consistency },
+            { label: "职级与主导角色", item: cv.role_ownership_consistency },
+            { label: "量化数据口径", item: cv.metrics_consistency },
+            { label: "技能与实操一致", item: cv.skill_claim_consistency },
+          ];
+          const aiSig = cv.ai_authenticity_signal || {};
+          const aiBadge =
+            aiSig.status === "suspect_ai"
+              ? { label: "疑似 AI 代写", cls: "tag-red" }
+              : aiSig.status === "polished"
+                ? { label: "存在 AI 润色", cls: "tag-warn" }
+                : { label: "自然原生表达", cls: "tag-good" };
+          return `<div class="insight-card">
+            <h4>简历 × 初面声明级交叉核验 ${out.cross_consistency_score != null ? `<span class="tag tag-blue">一致度 ${out.cross_consistency_score}</span>` : ""}</h4>
+            <div class="v2-cv-list">
+              ${rows
+                .map((r) => {
+                  const m = CROSS_STATUS_META[r.item?.status] || CROSS_STATUS_META.unverifiable;
+                  return `<div class="v2-cv-row">
+                    <div class="v2-cv-head"><strong>${esc(r.label)}</strong><span class="tag ${m.cls}">${esc(m.label)}</span></div>
+                    ${r.item?.note ? `<div class="v2-cv-note">${esc(r.item.note)}</div>` : ""}
+                  </div>`;
+                })
+                .join("")}
+              <div class="v2-cv-row">
+                <div class="v2-cv-head"><strong>回答原生真实度</strong><span class="tag ${aiBadge.cls}">${esc(aiBadge.label)}</span></div>
+                ${aiSig.note ? `<div class="v2-cv-note">${esc(aiSig.note)}</div>` : ""}
+              </div>
+            </div>
+          </div>`;
+        })()
+      : "";
+
+    const auditRep = c.audit_report || null;
+    const penaltyItems = Array.isArray(out.penalty_items) ? out.penalty_items : [];
+    const hurdleFailures = Array.isArray(out.hurdle_failures) ? out.hurdle_failures : [];
+    const auditCardHtml =
+      auditRep || penaltyItems.length || hurdleFailures.length
+        ? `<div class="insight-card">
+            <h4>Bar Raiser 审计与风控护栏 ${auditRep?.delta ? `<span class="tag ${auditRep.delta < 0 ? "tag-warn" : "tag-good"}">校准 ${auditRep.delta > 0 ? `+${auditRep.delta}` : auditRep.delta} 分</span>` : ""}</h4>
+            ${
+              auditRep
+                ? `<div class="muted" style="font-size:12.5px;line-height:1.6;margin-bottom:8px">
+                    状态：<strong>${esc(auditRep.status === "applied" ? "已执行校准降档" : auditRep.status === "clean" ? "复核通过无水分" : auditRep.status === "skipped" ? "审计降级跳过" : "未触发")}</strong>
+                    ${auditRep.auditor_model ? ` · 审计模型 ${esc(auditRep.auditor_model)}${auditRep.cross_model ? "（跨模型）" : ""}` : ""}
+                    ${auditRep.pass1_total != null ? ` · Pass1 ${auditRep.pass1_total} → 终分 ${auditRep.final_total}` : ""}
+                    ${auditRep.audit_summary ? `<div style="margin-top:4px">${esc(auditRep.audit_summary)}</div>` : ""}
+                  </div>`
+                : ""
+            }
+            ${
+              auditRep?.adjustments_applied?.length
+                ? `<ul class="insight-list" style="margin-bottom:8px">${auditRep.adjustments_applied
+                    .map((a) => `<li><b>${esc(a.key)}</b>${a.to_status ? ` → ${esc(a.to_status)}` : ""}${a.to_tier ? ` → ${esc(a.to_tier)}` : ""}：${esc(a.reason)}</li>`)
+                    .join("")}</ul>`
+                : ""
+            }
+            ${
+              penaltyItems.length
+                ? `<div class="v2-penalty-box"><strong>风控折减（-${c.credibility_penalty ?? 0} 分）</strong><ul>${penaltyItems
+                    .map((p) => `<li>${esc(p.label)}（-${p.points}分）：${esc(p.reason)}</li>`)
+                    .join("")}</ul></div>`
+                : ""
+            }
+            ${
+              hurdleFailures.length
+                ? `<div class="v2-hurdle-box"><strong>硬门槛提示</strong><ul>${hurdleFailures.map((h) => `<li>${esc(h)}</li>`).join("")}</ul></div>`
+                : ""
+            }
+          </div>`
+        : "";
+
     const scorePaneHtml = scored
       ? `<div class="score-split">
           <div>
-            ${MODULES.map((m) => {
+            ${activeModules.map((m) => {
               const dims = (c.dimensions || []).filter((d) => d.module === m.key);
               const mTitle = m.key === "ops" ? `${m.label} · ${TRACK[trackKey] || ""}` : m.label;
               return `<div class="module-block">
@@ -3027,16 +4525,45 @@
                   .map((d) => {
                     const isOpen = state.openDims.has(d.key);
                     const avg = bench.dim_avgs?.[d.key];
+                    const dMax = Number(d.scale_max || 5);
+                    const filledSegs = Math.round((Number(d.score || 0) / dMax) * 5);
+                    const tierMeta = d.evidence_tier ? EVIDENCE_TIER_BADGE[d.evidence_tier] : null;
+                    const checksHtml =
+                      Array.isArray(d.atomic_checks) && d.atomic_checks.length
+                        ? `<div class="v2-check-list">${d.atomic_checks
+                            .map((ck) => {
+                              const icon = ck.status === "met" ? "✓" : ck.status === "partial" ? "◐" : "✗";
+                              const cls = ck.status === "met" ? "ck-met" : ck.status === "partial" ? "ck-partial" : "ck-unmet";
+                              return `<div class="v2-check-item ${cls}">
+                                <span class="v2-check-ic">${icon}</span>
+                                <div class="v2-check-main">
+                                  <div class="v2-check-title">${esc(ck.label || ck.id)}${ck.bar_raiser ? ` <span class="tag tag-purple" style="font-size:10px;padding:1px 5px">标杆项</span>` : ""} <span class="faint">+${ck.points ?? 0}</span></div>
+                                  ${ck.evidence_quote ? `<div class="v2-check-quote">“${esc(ck.evidence_quote)}”</div>` : ""}
+                                </div>
+                              </div>`;
+                            })
+                            .join("")}</div>`
+                        : "";
+                    const counterHtml =
+                      Array.isArray(d.counter_evidence) && d.counter_evidence.length
+                        ? `<div class="v2-counter-box"><strong>反证 / 待核实：</strong>${d.counter_evidence.map((x) => esc(x)).join("；")}</div>`
+                        : "";
+                    const capNote = d.capped_by_evidence
+                      ? `<div class="v2-cap-note">原始原子分 ${r1(d.raw_score)} → 受证据等级 ${esc(d.evidence_tier)} 封顶至 ${r1(d.score)} 分</div>`
+                      : "";
                     return `<div class="dim-item ${isOpen ? "open" : ""}" id="dim-${esc(d.key)}">
                       <button type="button" class="dim-trigger" data-dim="${esc(d.key)}">
-                        <span class="dim-title">${esc(d.label)}<small>权重 ${d.weight}%${avg != null ? ` · 均分 ${avg}` : ""}</small></span>
-                        <span class="seg-bar">${[1, 2, 3, 4, 5].map((n) => `<i class="${n <= d.score ? m.fillCls : ""}"></i>`).join("")}</span>
-                        <span class="dim-pts">${d.score} / 5 分</span>
+                        <span class="dim-title">${esc(d.label)}<small>权重 ${d.weight}%${avg != null ? ` · 均分 ${avg}` : ""}${tierMeta ? ` · ${tierMeta.label}` : ""}</small></span>
+                        <span class="seg-bar">${[1, 2, 3, 4, 5].map((n) => `<i class="${n <= filledSegs ? m.fillCls : ""}"></i>`).join("")}</span>
+                        <span class="dim-pts">${r1(d.score)} / ${dMax} 分</span>
                         <svg class="ic dim-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m6 9 6 6 6-6"/></svg>
                       </button>
                       <div class="dim-body">
                         <div class="dim-evidence-box">
-                          ${(d.evidence || []).map((e) => `<div class="quote-line">${esc(e)}</div>`).join("")}
+                          ${capNote}
+                          ${checksHtml}
+                          ${!checksHtml ? (d.evidence || []).map((e) => `<div class="quote-line">${esc(e)}</div>`).join("") : ""}
+                          ${counterHtml}
                           <div class="dim-reason">${esc(d.reason || "暂无评语")}</div>
                         </div>
                       </div>
@@ -3047,6 +4574,8 @@
             }).join("")}
           </div>
           <div>
+            ${auditCardHtml}
+            ${crossVerifyCardHtml}
             <div class="insight-card">
               <h4>加分项 <span class="tag tag-blue">+${c.bonus ?? 0} 分</span></h4>
               <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
@@ -3065,8 +4594,10 @@
           ? `<div class="empty-state"><strong>AI 评分失败</strong>请点击右上角“重新评分”重试</div>${c.last_error ? `<div class="err-banner">${esc(c.last_error)}</div>` : ""}`
           : `<div class="empty-state"><strong>正在进行 AI 评分</strong>评分完成后页面将自动刷新</div>${c.last_error ? `<div class="err-banner">上次错误：${esc(c.last_error)}</div>` : ""}`;
 
-    // Tab 2: QA Pane
+    // Tab 2: QA & Transcript Dual-View Pane
     const qaAll = sub.qa || [];
+    const transcriptAll = Array.isArray(sub.transcript) ? sub.transcript : [];
+    const showTranscript = state.qaViewMode === "transcript" && transcriptAll.length > 0;
     const qaFiltered = qaAll.filter((q) => {
       if (state.qaFilter === "follow_up") return (q.follow_ups || []).length > 0;
       if (state.qaFilter === "voice") return q.input_mode === "voice";
@@ -3074,6 +4605,19 @@
       if (state.qaFilter === "skipped") return q.status === "skipped";
       return true;
     });
+    const transcriptHtml = transcriptAll
+      .map((t, idx) => {
+        const isAi = t.role === "assistant";
+        return `<article class="qa-card" style="border-left:3px solid ${isAi ? "var(--color-brand)" : "#129b6b"}">
+          <div class="qa-meta">
+            <span class="tag ${isAi ? "tag-blue" : "tag-good"}">${isAi ? "AI 面试官" : "候选人"}</span>
+            <span class="faint">#${idx + 1}</span>
+            ${t.timestamp ? `<span class="faint tabular">${esc(fmtFull(t.timestamp))}</span>` : ""}
+          </div>
+          <div class="${isAi ? "qa-q" : "qa-a"}" style="white-space:pre-wrap">${esc(t.content)}</div>
+        </article>`;
+      })
+      .join("");
     const qaPaneHtml = `
       <div class="ctx-card">
         <div class="ctx-head">
@@ -3083,41 +4627,57 @@
         <div class="ctx-body">${esc(sub.context?.summary) || "<span class='faint'>无背景摘要</span>"}</div>
       </div>
       <div class="qa-toolbar">
-        <div class="seg-pills" id="qaFilterPills">
-          <button type="button" data-qf="all" class="${state.qaFilter === "all" ? "on" : ""}">全部 (${qaAll.length})</button>
-          <button type="button" data-qf="follow_up" class="${state.qaFilter === "follow_up" ? "on" : ""}">有追问 (${qaAll.filter((q) => (q.follow_ups || []).length > 0).length})</button>
-          <button type="button" data-qf="voice" class="${state.qaFilter === "voice" ? "on" : ""}">语音 (${qaAll.filter((q) => q.input_mode === "voice").length})</button>
-          <button type="button" data-qf="text" class="${state.qaFilter === "text" ? "on" : ""}">文字 (${qaAll.filter((q) => q.input_mode === "text").length})</button>
-          <button type="button" data-qf="skipped" class="${state.qaFilter === "skipped" ? "on" : ""}">跳过 (${qaAll.filter((q) => q.status === "skipped").length})</button>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          ${
+            transcriptAll.length
+              ? `<div class="seg-pills" id="qaViewModePills">
+                   <button type="button" data-qvm="qa" class="${!showTranscript ? "on" : ""}">10 题结构化 (${qaAll.length})</button>
+                   <button type="button" data-qvm="transcript" class="${showTranscript ? "on" : ""}">完整对话流 (${transcriptAll.length})</button>
+                 </div>`
+              : ""
+          }
+          ${
+            !showTranscript
+              ? `<div class="seg-pills" id="qaFilterPills">
+                   <button type="button" data-qf="all" class="${state.qaFilter === "all" ? "on" : ""}">全部 (${qaAll.length})</button>
+                   <button type="button" data-qf="follow_up" class="${state.qaFilter === "follow_up" ? "on" : ""}">有追问 (${qaAll.filter((q) => (q.follow_ups || []).length > 0).length})</button>
+                   <button type="button" data-qf="voice" class="${state.qaFilter === "voice" ? "on" : ""}">语音 (${qaAll.filter((q) => q.input_mode === "voice").length})</button>
+                   <button type="button" data-qf="text" class="${state.qaFilter === "text" ? "on" : ""}">文字 (${qaAll.filter((q) => q.input_mode === "text").length})</button>
+                   <button type="button" data-qf="skipped" class="${state.qaFilter === "skipped" ? "on" : ""}">跳过 (${qaAll.filter((q) => q.status === "skipped").length})</button>
+                 </div>`
+              : ""
+          }
         </div>
         <span class="faint">回答工作台：${esc(agentName)}${agentModel ? ` / ${esc(agentModel)}` : ""}</span>
       </div>
       <div class="qa-list">
         ${
-          qaFiltered.length
-            ? qaFiltered
-                .map((q) => {
-                  const secs =
-                    q.asked_at && q.answered_at ? Math.round((Date.parse(q.answered_at) - Date.parse(q.asked_at)) / 1000) : null;
-                  const modeLabel = { voice: "语音", text: "文字" }[q.input_mode] || "";
-                  return `<article class="qa-card">
-                    <div class="qa-meta">
-                      <span class="tag tag-blue">${esc(q.slot)}</span>
-                      <strong>${esc(slotLabel(q.slot, sub.brief_version || c.brief_version))}</strong>
-                      ${modeLabel ? `<span class="tag">${modeLabel}</span>` : ""}
-                      ${secs != null && secs >= 0 ? `<span class="tabular">耗时 ${secs >= 60 ? `${Math.floor(secs / 60)}分${secs % 60}秒` : `${secs}秒`}</span>` : ""}
-                    </div>
-                    <div class="qa-q">${esc(q.question)}</div>
-                    <div class="qa-a">${q.status === "skipped" ? "<span class='faint'>（候选人跳过此题）</span>" : esc(q.answer)}</div>
-                    ${(q.follow_ups || [])
-                      .map(
-                        (f) => `<div class="qa-fu"><div class="qa-q" style="font-size:12.5px">追问：${esc(f.question)}</div><div class="qa-a">${esc(f.answer)}</div></div>`,
-                      )
-                      .join("")}
-                  </article>`;
-                })
-                .join("")
-            : `<div class="empty-state">当前筛选条件下没有问答记录</div>`
+          showTranscript
+            ? transcriptHtml
+            : qaFiltered.length
+              ? qaFiltered
+                  .map((q) => {
+                    const secs =
+                      q.asked_at && q.answered_at ? Math.round((Date.parse(q.answered_at) - Date.parse(q.asked_at)) / 1000) : null;
+                    const modeLabel = { voice: "语音", text: "文字" }[q.input_mode] || "";
+                    return `<article class="qa-card">
+                      <div class="qa-meta">
+                        <span class="tag tag-blue">${esc(q.slot)}</span>
+                        <strong>${esc(slotLabel(q.slot, sub.brief_version || c.brief_version))}</strong>
+                        ${modeLabel ? `<span class="tag">${modeLabel}</span>` : ""}
+                        ${secs != null && secs >= 0 ? `<span class="tabular">耗时 ${secs >= 60 ? `${Math.floor(secs / 60)}分${secs % 60}秒` : `${secs}秒`}</span>` : ""}
+                      </div>
+                      <div class="qa-q">${esc(q.question)}</div>
+                      <div class="qa-a">${q.status === "skipped" ? "<span class='faint'>（候选人跳过此题）</span>" : esc(q.answer)}</div>
+                      ${(q.follow_ups || [])
+                        .map(
+                          (f) => `<div class="qa-fu"><div class="qa-q" style="font-size:12.5px">追问：${esc(f.question)}</div><div class="qa-a">${esc(f.answer)}</div></div>`,
+                        )
+                        .join("")}
+                    </article>`;
+                  })
+                  .join("")
+              : `<div class="empty-state">当前筛选条件下没有问答记录</div>`
         }
       </div>`;
 
@@ -3161,10 +4721,11 @@
                       const info = attExtTag(a.filename);
                       const canPreview = previewableMimes.has(a.mime_type);
                       const dlUrl = `/api/admin/candidates/${c.id}/attachments/${a.id}`;
+                      const srcLabel = ATT_SOURCE_LABEL[a.source] || "";
                       return `<div class="att-item">
                         <div class="att-icon ${info.cls}">${esc(info.ext)}</div>
                         <div class="att-info">
-                          <div class="att-name" title="${esc(a.filename)}">${esc(a.filename)}</div>
+                          <div class="att-name" title="${esc(a.filename)}">${esc(a.filename)} ${srcLabel ? `<span class="tag ${a.source && a.source !== "admin_upload" ? "tag-blue" : ""}" style="margin-left:6px;font-size:11px">${esc(srcLabel)}</span>` : ""}</div>
                           <div class="att-meta">${fmtBytes(a.size_bytes)} · ${esc(a.uploaded_by)} 上传于 ${fmtFull(a.created_at)}</div>
                         </div>
                         <div class="att-actions">
@@ -3229,7 +4790,16 @@
     const auditEvents = (c.timeline || []).map((ev) => {
       let detailText = "";
       const d = ev.detail || {};
-      if (ev.action === "review_status" && d.status) detailText = `状态变更为「${STATUS[d.status] || d.status}」${d.notes ? ` · 备注：${d.notes}` : ""}`;
+      if (ev.action === "review_status" && d.status) {
+        const statusText =
+          d.status === "rejected" || d.status === "reject"
+            ? d.rejected_stage && REJECT_STAGE[d.rejected_stage]
+              ? `暂不推进（${REJECT_STAGE[d.rejected_stage]}）`
+              : "暂不推进"
+            : STATUS[d.status] || d.status;
+        const prefix = d.restored ? "恢复推进至" : "状态变更为";
+        detailText = `${prefix}「${statusText}」${d.notes ? ` · 备注：${d.notes}` : ""}`;
+      }
       else if (ev.action === "review_notes" && d.notes != null) detailText = d.notes || "清空备注";
       else if (ev.action === "attachment_upload" && d.filename) detailText = `上传 ${d.filename}（${fmtBytes(d.size_bytes)}）`;
       else if (ev.action === "attachment_delete" && d.filename) detailText = `删除 ${d.filename}`;
@@ -3239,14 +4809,22 @@
         if (d.name) parts.push(`姓名：${d.name}`);
         if (d.phone_updated) parts.push("已更新手机号");
         if (d.education !== undefined) parts.push(`学历：${d.education || "未填写"}`);
-        if (d.work_years !== undefined) parts.push(`工作年限：${d.work_years || "未填写"}`);
+        if (d.school !== undefined) parts.push(`毕业院校：${d.school || "未填写"}`);
+        if (d.work_years !== undefined) parts.push(`经验年限：${d.work_years || "未填写"}`);
+        if (d.age !== undefined) parts.push(`年龄：${d.age != null ? `${d.age}岁` : "未填写"}`);
         detailText = parts.join(" · ");
       } else if ((ev.action === "resume_intake" || ev.action === "resume_intake_match") && d.filename) {
         const f = d.parsed_fields || {};
-        const summary = [f.name, f.education, f.work_years].filter(Boolean).join(" / ");
-        detailText = `文件：${d.filename}${summary ? `（识别：${summary}）` : ""}`;
+        const summary = [f.name, f.education, f.school, f.work_years, f.age != null ? `${f.age}岁` : ""].filter(Boolean).join(" / ");
+        const scTxt = d.resume_score != null ? ` · 简历分 ${d.resume_score}` : "";
+        detailText = `文件：${d.filename}${summary ? `（识别：${summary}）` : ""}${scTxt}`;
+      } else if (ev.action === "resume_analyze") {
+        const scTxt = d.resume_score != null ? `简历综合分 ${d.resume_score} 分` : "已完成简历分析";
+        detailText = `${d.filename ? `文件：${d.filename} · ` : ""}${scTxt}${d.model ? `（${d.model}）` : ""}`;
       } else if (ev.action === "interview_schedule" && d.title) detailText = `${d.title}（${SYNC_STATUS[d.sync_status]?.label || d.sync_status || ""}）`;
       else if (ev.action === "interview_schedule_delete" && d.title) detailText = `取消日程：${d.title}`;
+      else if (ev.action === "manual_review_confirm") detailText = "人工核实通过，已标记「已完成人工复核」并移出待复核列表";
+      else if (ev.action === "manual_review_reopen") detailText = "已撤回人工复核确认，重新标记为「需人工复核」";
       return {
         title: AUDIT_ACTION[ev.action] || ev.action,
         actor: ev.actor,
@@ -3275,7 +4853,7 @@
                       return `<div class="sched-item">
                         <div class="sched-main">
                           <strong>${esc(sc.title)} <span class="tag ${stInfo.cls}" style="margin-left:4px">${stInfo.label}</span></strong>
-                          <div class="sched-sub">${fmtFull(sc.start_at)} – ${fmt(sc.end_at)} · ${esc(sc.location || "飞书视频会议")}${sc.interviewer_name ? ` · 面试官 ${esc(sc.interviewer_name)}` : ""}</div>
+                          <div class="sched-sub">${fmtFull(sc.start_at)} – ${fmt(sc.end_at)} · ${esc(sc.location || "线下")}${sc.interviewer_name ? ` · 面试官 ${esc(sc.interviewer_name)}` : ""}</div>
                           ${sc.sync_error ? `<div class="sched-sub" style="color:var(--color-danger-text)">${esc(sc.sync_error)}</div>` : ""}
                         </div>
                         <div class="bot-actions">
@@ -3336,48 +4914,98 @@
       </div>`;
 
     const inputModes = sig.input_modes || { voice: 0, text: 0, unknown: 0 };
+    const resumeAnalysis = c.resume_analysis || null;
+    const hasResumeScore = !scored && !hasSub && (resumeAnalysis?.overall_score != null || c.resume_score != null);
+    const displayRingScore = scored ? c.total : hasResumeScore ? Number(resumeAnalysis?.overall_score ?? c.resume_score) : null;
+    const displayRingPct = displayRingScore != null ? Math.min(100, Math.max(0, displayRingScore)) / 100 : 0;
+    const displayRingOffset = circ * (1 - displayRingPct);
+    const displayRingColor = scoreColor(displayRingScore);
+    const resumeEvalPaneHtml = buildResumeAnalysisPanelHtml(c);
+    const resumeEvalBadge =
+      resumeAnalysis?.overall_score != null ? `${resumeAnalysis.overall_score}分` : attachments.length ? "待评" : "";
+    const detailNavItems = [
+      { key: "hero", label: "基本信息", title: "候选人基本信息与当前招聘进度", badge: "" },
+      { key: "resume_eval", label: "简历评估", title: "AI 简历多维数据分析与打分", badge: resumeEvalBadge },
+      { key: "score", label: "评分明细", title: "评分明细与建议", badge: String((c.dimensions || []).length) },
+      { key: "qa", label: "面试记录", title: "面试记录", badge: String(qaAll.length) },
+      { key: "resume", label: "简历作品", title: "简历附件与作品", badge: String(attachments.length + works.length) },
+      { key: "progress", label: "进度轨迹", title: "进度轨迹与诚信信号", badge: String(mergedTimeline.length) },
+    ];
 
     $("detailView").innerHTML = `
       <div class="detail-topbar">
-        <button class="btn" type="button" id="backToListBtn">← 返回候选人列表</button>
-        <div class="detail-nav-group">
-          ${prevItem ? `<button class="btn btn-sm" type="button" id="prevCandBtn">← 上一位：${esc(prevItem.name)}</button>` : ""}
-          ${nextItem ? `<button class="btn btn-sm" type="button" id="nextCandBtn">下一位：${esc(nextItem.name)} →</button>` : ""}
+        <div class="detail-topbar-inner">
+          <nav class="detail-anchor-nav" aria-label="候选人详情模块菜单">
+            ${detailNavItems
+              .map(
+                (item) => `<button type="button" class="detail-anchor-btn ${state.detailActiveNav === item.key ? "on" : ""}" data-detail-nav="${item.key}" title="${esc(item.title)}">
+                  <span>${esc(item.label)}</span>${item.badge !== "" ? `<span class="detail-anchor-badge">${esc(item.badge)}</span>` : ""}
+                </button>`,
+              )
+              .join("")}
+          </nav>
+          ${
+            prevItem || nextItem
+              ? `<div class="detail-nav-group">
+                  ${prevItem ? `<button class="btn btn-sm detail-nav-btn" type="button" id="prevCandBtn" title="上一位：${esc(prevItem.name)}"><span class="detail-nav-dir">← 上一位：</span><span class="detail-nav-name">${esc(prevItem.name)}</span></button>` : ""}
+                  ${nextItem ? `<button class="btn btn-sm detail-nav-btn" type="button" id="nextCandBtn" title="下一位：${esc(nextItem.name)}"><span class="detail-nav-dir">下一位：</span><span class="detail-nav-name">${esc(nextItem.name)}</span><span class="detail-nav-arrow"> →</span></button>` : ""}
+                </div>`
+              : ""
+          }
         </div>
       </div>
 
       <!-- 候选人概览 + 当前招聘进度 -->
-      <section class="ph-panel hero-card">
+      <section class="ph-panel hero-card detail-anchor-target" id="detailSectionHero">
         <div class="hero-top">
           <div class="hero-identity">
             <div class="hero-avatar">${esc((c.name || "?").trim().slice(0, 1))}</div>
             <div class="hero-info">
               <div class="hero-name-row">
+                <span class="cand-id-badge tabular" title="简历编号 #${c.id}">ID ${c.id}</span>
                 <h2>${esc(c.name)}</h2>
-                ${hasSub ? `<span class="tag ${STATUS_TAG[stKey] || ""}">${esc(STATUS[stKey] || stKey)}</span>` : renderInterviewStageBadge(c)}
+                ${renderCandidateStageBadge(c, { withPrefix: true })}
                 ${renderEduPill(c.education)}
+                ${renderSchoolPill(c.school)}
                 ${renderWorkYearsPill(c.work_years)}
+                ${renderAgePill(c.age)}
                 ${hasSub ? renderAgentPill(agentName) : ""}
                 ${trackKey ? `<span class="tag">${esc(TRACK[trackKey] || trackKey)}</span>` : ""}
               </div>
-              <div class="hero-meta-row">
-                <span class="hero-meta-item">姓名：<input id="detailNameInput" class="hero-inline-input" type="text" value="${esc(c.name || "")}" placeholder="候选人姓名" maxlength="40" aria-label="候选人姓名"></span>
-                <span class="hero-meta-item">面试码：<strong class="tabular">${esc(c.code)}</strong> <button class="copy-mini" type="button" id="copyCodeBtn">复制</button></span>
-                <span class="hero-meta-item">手机号：<input id="detailPhoneInput" class="hero-inline-input is-phone" type="tel" value="${esc(c.phone || c.contact || "")}" placeholder="11位手机号" maxlength="20" aria-label="候选人手机号"> <button class="copy-mini" type="button" id="copyContactBtn">复制</button></span>
-                <span class="hero-meta-item hero-edu-wrap">学历：<select id="detailEduSelect" class="hero-edu-select" aria-label="设置候选人学历">
+              <div class="hero-meta-row hero-meta-editable">
+                <span class="hero-meta-item hero-meta-field"><span class="hero-meta-label">姓名</span><span class="hero-meta-control"><input id="detailNameInput" class="hero-inline-input" type="text" value="${esc(c.name || "")}" placeholder="候选人姓名" maxlength="40" aria-label="候选人姓名"></span></span>
+                <span class="hero-meta-item hero-meta-field"><span class="hero-meta-label">面试码</span><span class="hero-meta-control"><strong class="tabular">${esc(c.code)}</strong> <button class="copy-mini" type="button" id="copyCodeBtn">复制</button></span></span>
+                <span class="hero-meta-item hero-meta-field hero-meta-span2"><span class="hero-meta-label">手机号</span><span class="hero-meta-control"><input id="detailPhoneInput" class="hero-inline-input is-phone" type="tel" value="${esc(c.phone || c.contact || "")}" placeholder="11位手机号" maxlength="20" aria-label="候选人手机号"> <button class="copy-mini" type="button" id="copyContactBtn">复制</button></span></span>
+                <span class="hero-meta-item hero-meta-field hero-edu-wrap"><span class="hero-meta-label">学历</span><span class="hero-meta-control"><select id="detailEduSelect" class="hero-edu-select" aria-label="设置候选人学历">
                   <option value=""${!c.education ? " selected" : ""}>未填写</option>
                   ${EDU_OPTIONS.map((opt) => `<option value="${esc(opt)}"${c.education === opt ? " selected" : ""}>${esc(opt)}</option>`).join("")}
                   ${c.education && !EDU_OPTIONS.includes(c.education) ? `<option value="${esc(c.education)}" selected>${esc(c.education)}</option>` : ""}
-                </select></span>
-                <span class="hero-meta-item">工作年限：<input id="detailYearsInput" class="hero-inline-input" type="text" value="${esc(c.work_years || "")}" placeholder="如：5年" maxlength="24" aria-label="工作年限"></span>
-                ${hasSub ? `<span class="hero-meta-item">提交于 <span class="tabular">${fmtFull(c.submitted_at)}</span></span>` : `<span class="hero-meta-item">建档于 <span class="tabular">${fmtFull(c.issued_at)}</span></span>`}
-                ${agentModel ? `<span class="hero-meta-item">模型：${esc(agentModel)}</span>` : ""}
-                ${chName ? `<span class="hero-meta-item">通道：${esc(chName)}</span>` : ""}
+                </select></span></span>
+                <span class="hero-meta-item hero-meta-field"><span class="hero-meta-label">经验年限</span><span class="hero-meta-control"><input id="detailYearsInput" class="hero-inline-input" type="text" value="${esc(c.work_years || "")}" placeholder="如：5年" maxlength="24" aria-label="经验年限"></span></span>
+                <span class="hero-meta-item hero-meta-field"><span class="hero-meta-label">年龄</span><span class="hero-meta-control"><input id="detailAgeInput" class="hero-inline-input is-age" type="number" min="15" max="80" inputmode="numeric" value="${c.age != null ? esc(c.age) : ""}" placeholder="如：28" aria-label="候选人年龄"></span></span>
+                <span class="hero-meta-item hero-meta-field hero-meta-span2"><span class="hero-meta-label">学校</span><span class="hero-meta-control"><input id="detailSchoolInput" class="hero-inline-input is-school" type="text" value="${esc(c.school || "")}" placeholder="毕业院校" maxlength="60" aria-label="毕业院校"></span></span>
+                <span class="hero-meta-item hero-meta-static">${hasSub ? `提交于 <span class="tabular">${fmtFull(c.submitted_at)}</span>` : `建档于 <span class="tabular">${fmtFull(c.issued_at)}</span>`}</span>
+                ${agentModel ? `<span class="hero-meta-item hero-meta-static">模型：${esc(agentModel)}</span>` : ""}
+                ${chName ? `<span class="hero-meta-item hero-meta-static">通道：${esc(chName)}</span>` : ""}
               </div>
               <div class="hero-badges">
+                ${
+                  hasSub && resumeAnalysis?.overall_score != null
+                    ? `<button type="button" class="tag ${resumeMatchTagCls(resumeAnalysis.match_level)}" style="cursor:pointer;border:none" data-jump-resume-eval="1" title="点击查看完整简历多维评估报告">简历评估 ${resumeAnalysis.overall_score} 分 · ${esc(resumeAnalysis.match_level || "")} →</button>`
+                    : ""
+                }
+                ${out.domain_fit_tier ? `<span class="tag ${out.domain_fit_tier === "T1" ? "tag-good" : out.domain_fit_tier === "T2" ? "tag-blue" : "tag-warn"}">${esc(DOMAIN_TIER_LABEL[out.domain_fit_tier] || out.domain_fit_tier)}</span>` : ""}
+                ${c.confidence_level && CONFIDENCE_BADGE[c.confidence_level] ? `<span class="tag ${CONFIDENCE_BADGE[c.confidence_level].cls}" title="${esc(out.confidence_note || "")}">${esc(CONFIDENCE_BADGE[c.confidence_level].label)}</span>` : ""}
+                ${c.cohort_percentile != null ? `<span class="tag tag-purple" title="基于同岗位 ${c.cohort_count} 位已评样本">同岗位 P${c.cohort_percentile}</span>` : ""}
                 ${(sig.bonus_tags || []).map((b) => `<span class="tag tag-blue">加分 · ${esc(b)}</span>`).join("")}
                 ${flagsHtml}
-                ${c.needs_review ? `<span class="tag tag-warn">需人工复核</span>` : ""}
+                ${
+                  c.manual_review_cleared
+                    ? `<span class="tag tag-good" title="${esc(c.manual_review_cleared_by || "HR")} 核实于 ${fmtFull(c.manual_review_cleared_at)}">✓ 已完成人工复核</span>`
+                    : c.needs_review
+                      ? `<span class="tag tag-warn">需人工复核</span>`
+                      : ""
+                }
               </div>
             </div>
           </div>
@@ -3386,37 +5014,43 @@
             <div class="score-ring-wrap">
               <svg width="72" height="72" viewBox="0 0 72 72">
                 <circle cx="36" cy="36" r="${radius}" fill="none" stroke="#e5e9f0" stroke-width="6"/>
-                <circle cx="36" cy="36" r="${radius}" fill="none" stroke="${ringColor}" stroke-width="6"
-                  stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+                <circle cx="36" cy="36" r="${radius}" fill="none" stroke="${displayRingColor}" stroke-width="6"
+                  stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${displayRingOffset.toFixed(1)}"
                   stroke-linecap="round" transform="rotate(-90 36 36)"/>
               </svg>
               <div class="score-ring-center">
-                <strong style="color:${ringColor}">${scored ? c.total : "–"}</strong>
-                <small>综合分</small>
+                <strong style="color:${displayRingColor}">${displayRingScore != null ? displayRingScore : "–"}</strong>
+                <small>${scored ? "初面分" : hasResumeScore ? "简历分" : "综合分"}</small>
               </div>
             </div>
             <div class="score-box-meta">
               <div>
                 ${
                   scored
-                    ? `<span class="tag ${recTagCls(c.recommendation)}">${esc(c.recommendation)}</span>`
-                    : !hasSub
-                      ? renderInterviewStageBadge(c)
-                      : `<span class="tag tag-blue">${c.session_status === "score_failed" ? "评分失败" : "评分中…"}</span>`
+                    ? `<span class="tag ${recTagCls(c.recommendation)}">${esc(c.recommendation)}</span>${c.composite_score != null && c.composite_score !== c.total ? ` <span class="tag tag-blue" title="初面70% + AI简历25% + 交叉一致度5%">综合 ${c.composite_score}</span>` : ""}`
+                    : hasResumeScore
+                      ? `<span class="tag ${resumeMatchTagCls(resumeAnalysis?.match_level)}">${esc(resumeAnalysis?.match_level || "已评估")}${resumeAnalysis?.grade ? ` · ${esc(resumeAnalysis.grade)}级` : ""}</span>`
+                      : !hasSub
+                        ? renderInterviewStageBadge(c)
+                        : `<span class="tag tag-blue">${c.session_status === "score_failed" ? "评分失败" : "评分中…"}</span>`
                 }
               </div>
-              <div class="sub-line">${scored ? `基础 ${r1(c.base)} + 加分 ${c.bonus ?? 0}` : !hasSub ? "等待候选人完成 AI 初面" : "等待模型评分"}</div>
-              <div class="sub-line">${c.model ? `模型 ${esc(c.model)}` : ""}</div>
+              <div class="sub-line">${scored ? `基础 ${r1(c.base)} + 加分 ${c.bonus ?? 0}${c.credibility_penalty > 0 ? ` − 风控 ${r1(c.credibility_penalty)}` : ""}${c.scoring_version && c.scoring_version !== "v1" ? ` · ${esc(c.scoring_version)}` : ""}` : hasResumeScore ? "基于简历 5 维加权评分 · 待 AI 初面" : !hasSub ? "等待候选人完成 AI 初面" : "等待模型评分"}</div>
+              <div class="sub-line">${c.model ? `模型 ${esc(c.model)}` : resumeAnalysis?.model ? `简历模型 ${esc(resumeAnalysis.model)}` : ""}</div>
               ${
                 (scored && !scoring(c.session_status)) || c.session_status === "score_failed"
                   ? `<button class="btn btn-sm" type="button" id="rescoreBtn">重新评分</button>`
-                  : ""
+                  : !hasSub && attachments.length
+                    ? `<button class="btn btn-sm" type="button" data-analyze-resume="1"${state.detailAnalyzingCandId === c.id ? " disabled" : ""}>${state.detailAnalyzingCandId === c.id ? "AI 评估中…" : "重新 AI 评估简历"}</button>`
+                    : ""
               }
             </div>
           </div>
         </div>
 
+        ${out.gap_warning ? `<div class="v2-gap-banner">⚡ <strong>履历/初面剪刀差预警：</strong>${esc(out.gap_warning)}</div>` : ""}
         ${out.summary ? `<div class="hero-summary">${esc(out.summary)}</div>` : ""}
+        ${buildReviewCalloutHtml(c)}
 
         <div class="progress-section">
           <div class="progress-head">
@@ -3424,15 +5058,10 @@
             <span class="faint">${c.reviewer ? `最近由 ${esc(c.reviewer)} 更新于 ${fmtFull(c.review_updated_at)}` : "尚未进行人工状态流转"}</span>
           </div>
           <div class="stepper">${buildProgressSteps(c)}</div>
+          ${buildRejectCalloutHtml(c)}
           <div class="decision-bar">
             <div class="decision-actions">
-              <button class="btn btn-sm ${stKey === "invite" ? "on-green" : ""}" type="button" data-set-status="invite">安排约面</button>
-              <button class="btn btn-sm ${stKey === "hold" ? "on-warn" : ""}" type="button" data-set-status="hold">标记待定</button>
-              <button class="btn btn-sm ${stKey === "reject" ? "on-red" : ""}" type="button" data-set-status="reject">暂不推进</button>
-              <button class="btn btn-sm ${stKey === "hired" ? "on" : ""}" type="button" data-set-status="hired">确认录用</button>
-              ${stKey !== "new" ? `<button class="btn btn-sm" type="button" data-set-status="new">重置为新提交</button>` : ""}
-              <button class="btn btn-sm btn-soft" type="button" id="openSchedBtn">安排面试 · 同步飞书日历</button>
-              ${!hasSub ? `<button class="btn btn-sm btn-danger" type="button" id="deleteIntakeCandBtn">删除预建档</button>` : ""}
+              ${buildDecisionActionsHtml(c, "detail")}
             </div>
             <div class="faint">简历附件 ${attachments.length} 份 · 作品链接 ${works.length} 个 · 面试日程 ${schedules.length} 场</div>
           </div>
@@ -3485,11 +5114,14 @@
         </div>
         <div class="ph-panel-body">${dimBarsHtml}</div>
       </section>`
-          : ""
+          : `<!-- 基于简历的多维数据分析与打分（预建档 / 待初面主视觉） -->
+      <section class="detail-anchor-target" id="detailSectionResumeEval" aria-label="AI 简历多维数据分析与打分">
+        ${resumeEvalPaneHtml}
+      </section>`
       }
 
-      <!-- 详细业务标签页：评分 / 面试记录 / 简历附件与作品 / 进度与诚信信号 -->
-      <section class="ph-panel" id="detailTabsPanel">
+      <!-- 详细业务标签页：评分 / 面试记录 / 简历多维评估 / 简历附件与作品 / 进度与诚信信号 -->
+      <section class="ph-panel detail-anchor-target" id="detailTabsPanel">
         <div class="detail-tabs-bar" role="tablist">
           <button type="button" role="tab" class="detail-tab-btn ${state.detailTab === "score" ? "on" : ""}" data-tab="score">
             评分明细与建议 <span class="tab-badge">${(c.dimensions || []).length}</span>
@@ -3497,6 +5129,13 @@
           <button type="button" role="tab" class="detail-tab-btn ${state.detailTab === "qa" ? "on" : ""}" data-tab="qa">
             面试记录 <span class="tab-badge">${qaAll.length}</span>
           </button>
+          ${
+            hasSub
+              ? `<button type="button" role="tab" class="detail-tab-btn ${state.detailTab === "resume_eval" ? "on" : ""}" data-tab="resume_eval">
+                  简历多维评估 <span class="tab-badge">${resumeAnalysis?.overall_score != null ? `${resumeAnalysis.overall_score}分` : attachments.length ? "待评" : "0"}</span>
+                </button>`
+              : ""
+          }
           <button type="button" role="tab" class="detail-tab-btn ${state.detailTab === "resume" ? "on" : ""}" data-tab="resume">
             简历附件与作品 <span class="tab-badge">${attachments.length + works.length}</span>
           </button>
@@ -3505,17 +5144,51 @@
           </button>
         </div>
 
-        <div class="tab-pane ${state.detailTab === "score" ? "" : "hide"}">${scorePaneHtml}</div>
-        <div class="tab-pane ${state.detailTab === "qa" ? "" : "hide"}">${qaPaneHtml}</div>
-        <div class="tab-pane ${state.detailTab === "resume" ? "" : "hide"}">${resumePaneHtml}</div>
-        <div class="tab-pane ${state.detailTab === "progress" ? "" : "hide"}">${progressPaneHtml}</div>
+        <div class="tab-pane ${state.detailTab === "score" ? "" : "hide"}" data-tab-pane="score">${scorePaneHtml}</div>
+        <div class="tab-pane ${state.detailTab === "qa" ? "" : "hide"}" data-tab-pane="qa">${qaPaneHtml}</div>
+        ${hasSub ? `<div class="tab-pane ${state.detailTab === "resume_eval" ? "" : "hide"}" data-tab-pane="resume_eval">${resumeEvalPaneHtml}</div>` : ""}
+        <div class="tab-pane ${state.detailTab === "resume" ? "" : "hide"}" data-tab-pane="resume">${resumePaneHtml}</div>
+        <div class="tab-pane ${state.detailTab === "progress" ? "" : "hide"}" data-tab-pane="progress">${progressPaneHtml}</div>
       </section>
+      ${
+        prevItem || nextItem
+          ? `<nav class="detail-bottom-pager" aria-label="切换候选人">
+              ${prevItem ? `<button class="btn detail-pager-btn" type="button" id="prevCandBottomBtn">← 上一位：${esc(prevItem.name)}</button>` : `<span></span>`}
+              ${nextItem ? `<button class="btn btn-soft detail-pager-btn" type="button" id="nextCandBottomBtn">下一位：${esc(nextItem.name)} →</button>` : `<span></span>`}
+            </nav>`
+          : ""
+      }
     `;
 
     // Bind detail events
-    $("backToListBtn").onclick = () => goList();
-    if (prevItem) $("prevCandBtn").onclick = () => goDetail(prevItem.id);
-    if (nextItem) $("nextCandBtn").onclick = () => goDetail(nextItem.id);
+    document.querySelectorAll("#detailView .detail-anchor-btn[data-detail-nav]").forEach((btn) => {
+      btn.onclick = () => {
+        const key = btn.dataset.detailNav;
+        state.detailNavLockUntil = Date.now() + 700;
+        setDetailAnchorActive(key);
+        if (key === "hero") {
+          scrollToDetailSection($("detailSectionHero"), { toTop: true });
+        } else if (key === "resume_eval") {
+          if (!hasSub) {
+            scrollToDetailSection($("detailSectionResumeEval"));
+          } else {
+            switchDetailTab("resume_eval");
+            scrollToDetailSection($("detailTabsPanel"));
+          }
+        } else {
+          switchDetailTab(key);
+          scrollToDetailSection($("detailTabsPanel"));
+        }
+      };
+    });
+    if (prevItem) {
+      $("prevCandBtn").onclick = () => goDetail(prevItem.id);
+      if ($("prevCandBottomBtn")) $("prevCandBottomBtn").onclick = () => goDetail(prevItem.id);
+    }
+    if (nextItem) {
+      $("nextCandBtn").onclick = () => goDetail(nextItem.id);
+      if ($("nextCandBottomBtn")) $("nextCandBottomBtn").onclick = () => goDetail(nextItem.id);
+    }
 
     $("copyContactBtn").onclick = async () => {
       try {
@@ -3600,6 +5273,25 @@
       };
     }
 
+    const schoolInput = $("detailSchoolInput");
+    if (schoolInput) {
+      schoolInput.onchange = async () => {
+        const nextSchool = schoolInput.value.trim();
+        if (nextSchool === (c.school || "")) return;
+        schoolInput.disabled = true;
+        try {
+          await api(`/candidates/${c.id}`, { method: "PATCH", body: JSON.stringify({ school: nextSchool }) });
+          c.school = nextSchool;
+          showToast(nextSchool ? `已更新毕业院校为「${nextSchool}」` : "已清空毕业院校");
+          await refreshAll(true);
+        } catch (err) {
+          showToast(err.message || "更新毕业院校失败");
+          schoolInput.value = c.school || "";
+          schoolInput.disabled = false;
+        }
+      };
+    }
+
     const yearsInput = $("detailYearsInput");
     if (yearsInput) {
       yearsInput.onchange = async () => {
@@ -3609,15 +5301,142 @@
         try {
           await api(`/candidates/${c.id}`, { method: "PATCH", body: JSON.stringify({ work_years: nextYears }) });
           c.work_years = nextYears;
-          showToast(nextYears ? `已更新工作年限为「${nextYears}」` : "已清空工作年限");
+          showToast(nextYears ? `已更新经验年限为「${nextYears}」` : "已清空经验年限");
           await refreshAll(true);
         } catch (err) {
-          showToast(err.message || "更新工作年限失败");
+          showToast(err.message || "更新经验年限失败");
           yearsInput.value = c.work_years || "";
           yearsInput.disabled = false;
         }
       };
     }
+
+    const ageInput = $("detailAgeInput");
+    if (ageInput) {
+      ageInput.onchange = async () => {
+        const raw = ageInput.value.trim();
+        const nextAge = raw === "" ? null : Math.round(Number(raw));
+        if (nextAge !== null && (!Number.isFinite(nextAge) || nextAge < 15 || nextAge > 80)) {
+          showToast("请输入 15–80 之间的有效年龄");
+          ageInput.value = c.age != null ? String(c.age) : "";
+          return;
+        }
+        if (nextAge === (c.age ?? null)) return;
+        ageInput.disabled = true;
+        try {
+          await api(`/candidates/${c.id}`, { method: "PATCH", body: JSON.stringify({ age: nextAge }) });
+          c.age = nextAge;
+          showToast(nextAge != null ? `已更新年龄为「${nextAge}岁」` : "已清空年龄");
+          await refreshAll(true);
+        } catch (err) {
+          showToast(err.message || "更新年龄失败");
+          ageInput.value = c.age != null ? String(c.age) : "";
+          ageInput.disabled = false;
+        }
+      };
+    }
+
+    document.querySelectorAll("[data-jump-resume-eval]").forEach((btn) => {
+      btn.onclick = () => {
+        state.detailNavLockUntil = Date.now() + 700;
+        switchDetailTab("resume_eval");
+        setDetailAnchorActive("resume_eval");
+        scrollToDetailSection($("detailTabsPanel"));
+      };
+    });
+
+    document.querySelectorAll("[data-jump-detail-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        const tabKey = btn.dataset.jumpDetailTab;
+        if (!tabKey) return;
+        state.detailNavLockUntil = Date.now() + 700;
+        switchDetailTab(tabKey);
+        setDetailAnchorActive(tabKey);
+        scrollToDetailSection($("detailTabsPanel"));
+      };
+    });
+
+    document.querySelectorAll("[data-manual-review]").forEach((btn) => {
+      btn.onclick = async () => {
+        const isClear = btn.dataset.manualReview === "clear";
+        btn.disabled = true;
+        try {
+          const res = await api(`/candidates/${c.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ manual_review_cleared: isClear }),
+          });
+          c.manual_review_cleared = Boolean(res?.manual_review_cleared ?? isClear);
+          c.manual_review_cleared_at = res?.manual_review_cleared_at ?? (isClear ? new Date().toISOString() : null);
+          c.manual_review_cleared_by = res?.manual_review_cleared_by ?? (isClear ? state.me?.name || "管理员" : null);
+          c.needs_review = isClear ? false : Boolean(c.raw_needs_review);
+          showToast(isClear ? "已完成人工复核，已移出「人工复核」列表" : "已恢复为「需人工复核」");
+          await refreshAll(true);
+        } catch (err) {
+          const msg = String(err?.message || "");
+          showToast(
+            msg.includes("至少需要提供一个更新字段")
+              ? "线上后端服务尚未同步 014 人工复核接口，请重建并重启后端容器后生效"
+              : msg || "更新人工复核状态失败",
+          );
+          btn.disabled = false;
+        }
+      };
+    });
+
+    document.querySelectorAll("[data-analyze-resume]").forEach((btn) => {
+      btn.onclick = async () => {
+        const targetId = c.id;
+        if (state.detailAnalyzingCandId === targetId) return;
+        state.detailAnalyzingCandId = targetId;
+        state.detailAnalyzeFilename = attachments[0]?.filename || "候选人简历";
+        state.detailAnalyzeStartedAt = Date.now();
+        if (hasSub) state.detailTab = "resume_eval";
+        renderDetail();
+        ensureScanTicker();
+        try {
+          const res = await api(`/candidates/${targetId}/analyze-resume`, { method: "POST", body: JSON.stringify({ backfill_empty: true }) });
+          const sc = res.analysis?.overall_score;
+          const bf = Array.isArray(res.backfilled) && res.backfilled.length ? `，并自动补全 ${res.backfilled.length} 项空字段` : "";
+          if (res.async_retry) {
+            showToast(`AI 识别暂时超时，已先保留规则评估，后台已自动启动异步重试（最多 ${res.async_retry.max_attempts || 3} 次）`);
+          } else if (res.rescore_queued) {
+            showToast(`AI 简历分析完成${sc != null ? `（简历分 ${sc} 分）` : ""}${bf}，已自动触发初面交叉核验重评`);
+          } else {
+            showToast(`AI 简历分析完成${sc != null ? `（简历分 ${sc} 分）` : ""}${bf}`);
+          }
+          if (state.detailAnalyzingCandId === targetId) state.detailAnalyzingCandId = null;
+          await refreshAll(true);
+        } catch (err) {
+          if (state.detailAnalyzingCandId === targetId) state.detailAnalyzingCandId = null;
+          showToast(err.message || "AI 简历分析失败");
+          if (state.view === "detail" && state.candidateId === targetId) renderDetail();
+        }
+      };
+    });
+
+    document.querySelectorAll("[data-trigger-detail-upload]").forEach((btn) => {
+      btn.onclick = () => {
+        state.detailTab = "resume";
+        renderDetail();
+        setTimeout(() => {
+          $("resumeFileInput")?.click();
+        }, 40);
+      };
+    });
+
+    document.querySelectorAll("[data-copy-questions]").forEach((btn) => {
+      btn.onclick = async () => {
+        const qs = resumeAnalysis?.suggested_questions || [];
+        if (!qs.length) return;
+        const text = qs.map((q, i) => `${i + 1}. ${q}`).join("\n");
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast(`已复制 ${qs.length} 条面试追问清单`);
+        } catch {
+          showToast("复制失败，请手动选中复制");
+        }
+      };
+    });
 
     const eduSel = $("detailEduSelect");
     if (eduSel) {
@@ -3652,25 +5471,14 @@
       };
     }
 
-    document.querySelectorAll("[data-set-status]").forEach((btn) => {
-      btn.onclick = async () => {
-        const nextStatus = btn.dataset.setStatus;
-        btn.disabled = true;
-        try {
-          await api(`/candidates/${c.id}`, { method: "PATCH", body: JSON.stringify({ status: nextStatus }) });
-          showToast(`已更新状态为「${STATUS[nextStatus]}」`);
-          await refreshAll(true);
-        } catch (err) {
-          showToast(err.message);
-          btn.disabled = false;
-        }
-      };
-    });
+    bindDecisionControls(c, "detail");
 
     document.querySelectorAll(".detail-tab-btn[data-tab]").forEach((btn) => {
       btn.onclick = () => {
-        state.detailTab = btn.dataset.tab;
-        renderDetail();
+        const nextTab = btn.dataset.tab;
+        switchDetailTab(nextTab);
+        state.detailNavLockUntil = Date.now() + 300;
+        setDetailAnchorActive(nextTab);
       };
     });
 
@@ -3694,6 +5502,13 @@
       };
     });
 
+    document.querySelectorAll("#qaViewModePills button").forEach((btn) => {
+      btn.onclick = () => {
+        state.qaViewMode = btn.dataset.qvm || "qa";
+        renderDetail();
+      };
+    });
+
     document.querySelectorAll("#qaFilterPills button").forEach((btn) => {
       btn.onclick = () => {
         state.qaFilter = btn.dataset.qf;
@@ -3706,23 +5521,48 @@
     const zone = $("uploadZone");
     const uploadFile = async (file) => {
       if (!file) return;
-      const stEl = $("uploadStatus");
-      stEl.className = "upload-status";
-      stEl.textContent = `正在上传 ${file.name}…`;
+      const targetId = c.id;
+      const extMatch = /\.[^.]+$/.exec(file.name || "");
+      const ext = extMatch ? extMatch[0].toLowerCase() : "";
+      if (!ALLOWED_RESUME_EXTS.has(ext)) {
+        showToast("不支持该格式，请上传 PDF / Word / 图片 / MD / TXT");
+        return;
+      }
+      if (file.size <= 0) {
+        showToast("文件内容为空，请检查后重试");
+        return;
+      }
+      if (file.size > MAX_RESUME_BYTES) {
+        showToast(`文件超过 10 MB（当前 ${fmtBytes(file.size)}）`);
+        return;
+      }
+      state.detailAnalyzingCandId = targetId;
+      state.detailAnalyzeFilename = file.name;
+      state.detailAnalyzeStartedAt = Date.now();
+      if (hasSub) state.detailTab = "resume_eval";
+      renderDetail();
+      ensureScanTicker();
       const fd = new FormData();
       fd.append("file", file);
       try {
-        await api(`/candidates/${c.id}/attachments`, { method: "POST", body: fd });
-        showToast("简历附件已上传");
-        state.detailTab = "resume";
+        const res = await api(`/candidates/${targetId}/attachments`, { method: "POST", body: fd });
+        if (state.detailAnalyzingCandId === targetId) state.detailAnalyzingCandId = null;
+        const sc = res.parsed?.analysis?.overall_score;
+        const bf = Array.isArray(res.parsed?.backfilled) && res.parsed.backfilled.length ? `，自动补全 ${res.parsed.backfilled.length} 项档案` : "";
+        showToast(`简历已归档并完成 AI 多维评估${sc != null ? `（${sc} 分）` : ""}${bf}`);
         await refreshAll(true);
       } catch (err) {
-        stEl.className = "upload-status err";
-        stEl.textContent = err.message || "上传失败";
+        if (state.detailAnalyzingCandId === targetId) state.detailAnalyzingCandId = null;
+        showToast(err.message || "上传失败");
+        if (state.view === "detail" && state.candidateId === targetId) renderDetail();
       }
     };
     if (fileInput) {
-      fileInput.onchange = () => uploadFile(fileInput.files?.[0]);
+      fileInput.onchange = () => {
+        const picked = fileInput.files?.[0];
+        fileInput.value = "";
+        if (picked) uploadFile(picked);
+      };
     }
     if (zone) {
       ["dragenter", "dragover"].forEach((ev) =>
@@ -3810,6 +5650,7 @@
     };
     if (noteInput) noteInput.onblur = saveNote;
     if ($("saveNoteBtn")) $("saveNoteBtn").onclick = saveNote;
+    requestAnimationFrame(() => syncDetailStickyNav());
   }
 
   // ==================== 候选人居中宽屏预览弹窗 ====================
@@ -3860,7 +5701,7 @@
     const attachments = c.attachments || [];
     const works = sub.supplements?.works || [];
     const scored = c.total != null;
-    const stKey = c.review_status || "new";
+    const stKey = getEffectiveStatus(c);
     const agentName = sub.client?.product || c.client_product || "未知 Agent";
     const agentModel = sub.client?.model || c.client_model || "";
     const chName = CHANNEL[c.channel] || c.channel || "";
@@ -3868,12 +5709,17 @@
 
     const hasSub = c.has_submission !== undefined ? Boolean(c.has_submission) : true;
     $("candPreviewTitle").innerHTML = `
+      <span class="cand-id-badge tabular" title="简历编号 #${c.id}">ID ${c.id}</span>
       <span>${esc(c.name)}</span>
-      ${hasSub ? `<span class="tag ${STATUS_TAG[stKey] || ""}">${esc(STATUS[stKey] || stKey)}</span>` : renderInterviewStageBadge(c)}
+      ${renderCandidateStageBadge(c, { withPrefix: true })}
       ${renderEduPill(c.education)}
+      ${c.school ? renderSchoolPill(c.school) : ""}
       ${renderWorkYearsPill(c.work_years)}
+      ${renderAgePill(c.age)}
+      ${c.resume_score != null ? `<span class="tag tag-blue">简历 ${c.resume_score} 分</span>` : ""}
       ${hasSub ? renderAgentPill(agentName) : ""}
       ${trackKey ? `<span class="tag">${esc(TRACK[trackKey] || trackKey)}</span>` : ""}
+      ${c.manual_review_cleared ? `<span class="tag tag-good">✓ 已完成人工复核</span>` : c.needs_review ? `<span class="tag tag-warn">需人工复核</span>` : ""}
     `;
 
     $("candPreviewOpenDetail").onclick = () => {
@@ -3882,14 +5728,18 @@
       goDetail(targetId);
     };
 
+    const resumeAna = c.resume_analysis || null;
+    const hasResumeAna = !scored && Boolean(resumeAna && Array.isArray(resumeAna.dimensions) && resumeAna.dimensions.length);
+    const pvRingScore = scored ? c.total : hasResumeAna ? Number(resumeAna.overall_score ?? c.resume_score ?? 0) : null;
     const radius = 30;
     const circ = 2 * Math.PI * radius;
-    const pct = scored ? Math.min(100, Math.max(0, c.total)) / 100 : 0;
+    const pct = pvRingScore != null ? Math.min(100, Math.max(0, pvRingScore)) / 100 : 0;
     const offset = circ * (1 - pct);
-    const ringColor = scoreColor(c.total);
+    const ringColor = scoreColor(pvRingScore);
 
+    const pvMods = modulesForRecord(c);
     const moduleGaugesHtml = scored
-      ? MODULES.map((m) => {
+      ? pvMods.map((m) => {
           const val = Number(c[m.field] ?? 0);
           const avg = bench[m.bench] != null ? Number(bench[m.bench]) : null;
           const pctW = Math.min(100, Math.round((val / m.max) * 100));
@@ -3906,7 +5756,23 @@
             </div>
           </div>`;
         }).join("")
-      : `<div class="empty-state" style="padding:24px 12px">${hasSub ? "等待评分完成…" : "尚未完成 AI 初面"}</div>`;
+      : hasResumeAna
+        ? resumeAna.dimensions
+            .map((d) => {
+              const col = RESUME_DIM_COLOR[d.key] || "#0F62FE";
+              const sc = Math.min(100, Math.max(0, Number(d.score || 0)));
+              return `<div class="gauge-card">
+                <div class="gauge-head">
+                  <strong>${esc(d.label)} <span class="faint" style="font-weight:400">${d.weight}%</span></strong>
+                  <span class="gauge-nums"><b style="color:${col}">${sc}</b><span>/ 100</span></span>
+                </div>
+                <div class="gauge-track">
+                  <div class="gauge-fill" style="width:${sc}%;background:${col}"></div>
+                </div>
+              </div>`;
+            })
+            .join("")
+        : `<div class="empty-state" style="padding:24px 12px">${hasSub ? "等待评分完成…" : "尚未完成 AI 初面"}</div>`;
 
     const listUl = (arr) =>
       arr && arr.length ? `<ul class="insight-list">${arr.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<div class="faint">暂无</div>`;
@@ -3930,7 +5796,13 @@
             <div class="insight-card" style="margin-bottom:0"><h4>风险与疑点</h4>${listUl(out.concerns)}</div>
             <div class="insight-card" style="margin-bottom:0"><h4>约面建议追问</h4>${listUl(out.live_interview_questions)}</div>
           </div>`
-        : `<div class="empty-state">${hasSub ? "评分完成后展示亮点、疑点与约面建议" : "候选人完成 AI 初面后将自动生成亮点、疑点与约面建议"}</div>`;
+        : hasResumeAna
+          ? `<div style="display:grid;gap:12px">
+              <div class="insight-card" style="margin-bottom:0"><h4>简历核心亮点</h4>${listUl(resumeAna.highlights)}</div>
+              <div class="insight-card" style="margin-bottom:0"><h4>简历风险与待核实</h4>${listUl(resumeAna.risks)}</div>
+              <div class="insight-card" style="margin-bottom:0"><h4>建议面试深挖问题</h4>${listUl(resumeAna.suggested_questions)}</div>
+            </div>`
+          : `<div class="empty-state">${hasSub ? "评分完成后展示亮点、疑点与约面建议" : "上传简历或完成 AI 初面后将自动生成亮点、疑点与约面建议"}</div>`;
     } else if (state.previewTab === "qa") {
       const qaAll = sub.qa || [];
       rightTabHtml = `
@@ -4007,11 +5879,13 @@
                   ${EDU_OPTIONS.map((opt) => `<option value="${esc(opt)}"${c.education === opt ? " selected" : ""}>${esc(opt)}</option>`).join("")}
                   ${c.education && !EDU_OPTIONS.includes(c.education) ? `<option value="${esc(c.education)}" selected>${esc(c.education)}</option>` : ""}
                 </select></span>
-                ${c.work_years ? `<span class="hero-meta-item">工作年限：<strong>${esc(c.work_years)}</strong></span>` : ""}
+                ${c.school ? `<span class="hero-meta-item">学校：<strong>${esc(c.school)}</strong></span>` : ""}
+                ${c.work_years ? `<span class="hero-meta-item">经验年限：<strong>${esc(c.work_years)}</strong></span>` : ""}
+                ${c.age != null ? `<span class="hero-meta-item">年龄：<strong class="tabular">${esc(formatAgeText(c.age))}</strong></span>` : ""}
                 ${agentModel ? `<span class="hero-meta-item">模型：${esc(agentModel)}</span>` : ""}
                 ${chName ? `<span class="hero-meta-item">通道：${esc(chName)}</span>` : ""}
               </div>
-              ${out.summary ? `<div class="hero-summary" style="margin-top:10px">${esc(out.summary)}</div>` : ""}
+              ${out.summary ? `<div class="hero-summary" style="margin-top:10px">${esc(out.summary)}</div>` : hasResumeAna && resumeAna.summary ? `<div class="hero-summary" style="margin-top:10px">${esc(resumeAna.summary)}</div>` : ""}
             </div>
           </div>
 
@@ -4024,13 +5898,13 @@
                   stroke-linecap="round" transform="rotate(-90 36 36)"/>
               </svg>
               <div class="score-ring-center">
-                <strong style="color:${ringColor}">${scored ? c.total : "–"}</strong>
-                <small>综合分</small>
+                <strong style="color:${ringColor}">${pvRingScore != null ? pvRingScore : "–"}</strong>
+                <small>${scored ? "综合分" : hasResumeAna ? "简历分" : "综合分"}</small>
               </div>
             </div>
             <div class="score-box-meta">
-              <div>${scored ? `<span class="tag ${recTagCls(c.recommendation)}">${esc(c.recommendation)}</span>` : !hasSub ? renderInterviewStageBadge(c) : `<span class="tag tag-blue">评分中</span>`}</div>
-              <div class="sub-line">${scored ? `基础 ${r1(c.base)} + 加分 ${c.bonus ?? 0}` : !hasSub ? "等待候选人完成初面" : "等待评分"}</div>
+              <div>${scored ? `<span class="tag ${recTagCls(c.recommendation)}">${esc(c.recommendation)}</span>` : hasResumeAna ? `<span class="tag ${resumeMatchTagCls(resumeAna.match_level)}">${esc(resumeAna.match_level || "已评估")}</span>` : !hasSub ? renderInterviewStageBadge(c) : `<span class="tag tag-blue">评分中</span>`}</div>
+              <div class="sub-line">${scored ? `基础 ${r1(c.base)} + 加分 ${c.bonus ?? 0}` : hasResumeAna ? "简历 5 维评估 · 待 AI 初面" : !hasSub ? "等待候选人完成初面" : "等待评分"}</div>
               <div class="sub-line">简历 ${attachments.length} · 作品 ${works.length}</div>
             </div>
           </div>
@@ -4038,14 +5912,10 @@
 
         <div class="progress-section" style="margin-top:14px;padding-top:14px">
           <div class="stepper">${buildProgressSteps(c)}</div>
+          ${buildRejectCalloutHtml(c)}
           <div class="decision-bar">
             <div class="decision-actions">
-              <button class="btn btn-sm ${stKey === "invite" ? "on-green" : ""}" type="button" data-pv-status="invite">安排约面</button>
-              <button class="btn btn-sm ${stKey === "hold" ? "on-warn" : ""}" type="button" data-pv-status="hold">标记待定</button>
-              <button class="btn btn-sm ${stKey === "reject" ? "on-red" : ""}" type="button" data-pv-status="reject">暂不推进</button>
-              <button class="btn btn-sm ${stKey === "hired" ? "on" : ""}" type="button" data-pv-status="hired">确认录用</button>
-              ${stKey !== "new" ? `<button class="btn btn-sm" type="button" data-pv-status="new">重置新提交</button>` : ""}
-              <button class="btn btn-sm btn-soft" type="button" id="pvOpenSched">安排面试 · 同步飞书日历</button>
+              ${buildDecisionActionsHtml(c, "preview")}
             </div>
             <span class="faint">${(sig.bonus_tags || []).map((b) => `#${esc(b)}`).join(" ")}</span>
           </div>
@@ -4110,20 +5980,7 @@
       };
     }
 
-    document.querySelectorAll("[data-pv-status]").forEach((btn) => {
-      btn.onclick = async () => {
-        const nextStatus = btn.dataset.pvStatus;
-        btn.disabled = true;
-        try {
-          await api(`/candidates/${c.id}`, { method: "PATCH", body: JSON.stringify({ status: nextStatus }) });
-          showToast(`已更新状态为「${STATUS[nextStatus]}」`);
-          await refreshAll(true);
-        } catch (err) {
-          showToast(err.message);
-          btn.disabled = false;
-        }
-      };
-    });
+    bindDecisionControls(c, "preview");
 
     document.querySelectorAll("#pvSubTabs button").forEach((btn) => {
       btn.onclick = () => {
@@ -4213,6 +6070,10 @@
         name: f.name || "未命名文件",
         size: f.size || 0,
         status: "uploading",
+        startedAt: Date.now(),
+        resumeScore: null,
+        matchLevel: "",
+        backfilledCount: 0,
         error: "",
       };
       state.uploadTasks.unshift(task);
@@ -4235,11 +6096,15 @@
         continue;
       }
       renderResumeUploadModal();
+      ensureScanTicker();
       try {
         const fd = new FormData();
         fd.append("file", f);
-        await api(`/candidates/${candId}/attachments`, { method: "POST", body: fd });
+        const res = await api(`/candidates/${candId}/attachments`, { method: "POST", body: fd });
         task.status = "done";
+        task.resumeScore = res.parsed?.analysis?.overall_score ?? null;
+        task.matchLevel = res.parsed?.analysis?.match_level || "";
+        task.backfilledCount = Array.isArray(res.parsed?.backfilled) ? res.parsed.backfilled.length : 0;
         okCount += 1;
       } catch (err) {
         task.status = "error";
@@ -4250,7 +6115,7 @@
     }
 
     if (okCount > 0) {
-      showToast(`成功上传 ${okCount} 份简历附件`);
+      showToast(`已归档 ${okCount} 份简历并自动完成 AI 解析与多维评分`);
       try {
         const latest = await api(`/candidates/${candId}`);
         if (state.uploadCandId === candId) {
@@ -4287,12 +6152,23 @@
       ? `<div class="ru-queue">
           ${state.uploadTasks
             .map((t) => {
+              if (t.status === "uploading") {
+                return buildResumeScanCardHtml({
+                  id: t.id,
+                  filename: t.name,
+                  size: t.size,
+                  startedAt: t.startedAt,
+                  subtitle: "正在上传并自动解析 6 项核心指标（含年龄）与简历评分…",
+                });
+              }
               const badge =
                 t.status === "done"
-                  ? `<span class="tag tag-good">已归档 ✓</span>`
-                  : t.status === "error"
-                    ? `<span class="tag tag-red">失败</span>`
-                    : `<span class="tag tag-blue">上传中…</span>`;
+                  ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      ${t.resumeScore != null ? `<span class="tag ${resumeMatchTagCls(t.matchLevel)}">简历 ${t.resumeScore} 分${t.matchLevel ? ` · ${esc(t.matchLevel)}` : ""}</span>` : ""}
+                      ${t.backfilledCount > 0 ? `<span class="tag tag-blue">补全 ${t.backfilledCount} 项档案</span>` : ""}
+                      <span class="tag tag-good">已归档 ✓</span>
+                    </div>`
+                  : `<span class="tag tag-red">失败</span>`;
               return `<div class="ru-task">
                 <div class="ru-task-info">
                   <div class="ru-task-name" title="${esc(t.name)}">${esc(t.name)}</div>
@@ -4485,6 +6361,7 @@
         filename: f.name || "未命名简历",
         size: f.size || 0,
         status: "parsing", // "parsing" | "done" | "error"
+        startedAt: Date.now(),
         error: "",
         matchedExisting: false,
         candidateId: null,
@@ -4492,7 +6369,8 @@
         method: "",
         model: "",
         warnings: [],
-        fields: { name: "", phone: "", education: "", work_years: "" },
+        fields: { name: "", phone: "", education: "", school: "", work_years: "", age: "" },
+        analysis: null,
         saving: false,
         saved: false,
       };
@@ -4516,6 +6394,7 @@
         continue;
       }
       renderIntakeResumeModal();
+      ensureScanTicker();
 
       try {
         const fd = new FormData();
@@ -4530,12 +6409,16 @@
         task.model = res.parsed?.model || "";
         task.tokenName = res.parsed?.token_name || "";
         task.failoverUsed = Boolean(res.parsed?.failover_used);
+        task.asyncRetry = res.parsed?.async_retry || null;
         task.warnings = Array.isArray(res.parsed?.warnings) ? res.parsed.warnings : [];
+        task.analysis = res.parsed?.analysis || res.candidate?.resume_analysis || null;
         task.fields = {
           name: res.candidate?.name || "",
           phone: res.candidate?.phone || "",
           education: res.candidate?.education || "",
+          school: res.candidate?.school || "",
           work_years: res.candidate?.work_years || "",
+          age: res.candidate?.age != null ? String(res.candidate.age) : "",
         };
         okCount += 1;
       } catch (err) {
@@ -4546,7 +6429,7 @@
     }
 
     if (okCount > 0) {
-      showToast(`已上传并识别 ${okCount} 份简历，候选人列表已同步更新`);
+      showToast(`已完成 ${okCount} 份简历的 AI 解析与多维评分，详情页已同步更新`);
       await refreshAll(true);
     }
   }
@@ -4561,15 +6444,13 @@
           ${state.intakeTasks
             .map((t) => {
               if (t.status === "parsing") {
-                return `<div class="intake-card">
-                  <div class="intake-card-head">
-                    <div class="intake-card-file">
-                      <strong>${esc(t.filename)}</strong>
-                      <span class="faint">${fmtBytes(t.size)}</span>
-                    </div>
-                    <span class="tag tag-blue">AI 正在识别姓名 / 手机号 / 学历 / 工作年限…</span>
-                  </div>
-                </div>`;
+                return buildResumeScanCardHtml({
+                  id: t.id,
+                  filename: t.filename,
+                  size: t.size,
+                  startedAt: t.startedAt,
+                  subtitle: "AI 正在自动扫描简历并生成 6 项档案（含年龄）与多维打分…",
+                });
               }
               if (t.status === "error") {
                 return `<div class="intake-card is-error">
@@ -4589,18 +6470,51 @@
                   ? `<span class="tag tag-good">AI 识别${t.model ? ` · ${esc(t.model)}` : ""}</span>`
                   : `<span class="tag tag-blue">智能规则识别</span>`;
               const failoverTag = t.failoverUsed ? `<span class="tag tag-purple">故障自动切换</span>` : "";
-              return `<div class="intake-card ${hasWarn ? "is-warn" : ""}" data-intake-card="${esc(t.id)}">
+              const ana = t.analysis;
+              const analysisStripHtml =
+                ana && Array.isArray(ana.dimensions) && ana.dimensions.length
+                  ? `<div class="intake-analysis-strip">
+                      <div class="intake-analysis-top">
+                        <div class="intake-score-badge">
+                          <span class="intake-score-num" style="color:${scoreColor(ana.overall_score)}">${ana.overall_score}<small>/100</small></span>
+                          <span class="ra-grade-badge ${resumeGradeCls(ana.grade)}">${esc(ana.grade || "A")} 级</span>
+                          <span class="tag ${resumeMatchTagCls(ana.match_level)}">${esc(ana.match_level || "已评估")}</span>
+                          <span class="faint" style="font-size:11.5px">锚定岗位：${esc(ana.job_title || "GEO 运营")}</span>
+                        </div>
+                        ${
+                          Array.isArray(ana.skill_tags) && ana.skill_tags.length
+                            ? `<div class="ra-skill-tags">${ana.skill_tags.slice(0, 5).map((s) => `<span class="ra-skill-tag">${esc(s)}</span>`).join("")}</div>`
+                            : ""
+                        }
+                      </div>
+                      <div class="intake-analysis-summary">${esc(ana.summary || "")}</div>
+                      <div class="intake-mini-dims">
+                        ${ana.dimensions
+                          .map((d) => {
+                            const col = RESUME_DIM_COLOR[d.key] || "#0F62FE";
+                            const sc = Math.min(100, Math.max(0, Number(d.score || 0)));
+                            return `<div class="intake-mini-dim" title="${esc(d.reason || "")}">
+                              <div class="intake-mini-dim-top"><span>${esc(RESUME_DIM_SHORT[d.key] || d.label)}</span><strong>${sc}</strong></div>
+                              <div class="intake-mini-track"><div class="intake-mini-fill" style="width:${sc}%;background:${col}"></div></div>
+                            </div>`;
+                          })
+                          .join("")}
+                      </div>
+                    </div>`
+                  : "";
+              return `<div class="intake-card is-revealed ${hasWarn ? "is-warn" : ""}" data-intake-card="${esc(t.id)}">
                 <div class="intake-card-head">
                   <div class="intake-card-file">
                     <strong>${esc(t.filename)}</strong>
                     ${methodTag}
                     ${failoverTag}
+                    ${t.asyncRetry ? `<span class="tag tag-blue">后台异步重试中（最多 ${Number(t.asyncRetry.max_attempts || 3)} 次）</span>` : ""}
                     ${t.matchedExisting ? `<span class="tag tag-purple">已关联同手机号档案</span>` : `<span class="tag">已新建档案</span>`}
                     ${t.code ? `<span class="tag tabular">${esc(t.code)}</span>` : ""}
                   </div>
                   <div style="display:flex;align-items:center;gap:6px">
                     ${t.code ? `<button type="button" class="btn btn-sm" data-intake-copy="${esc(t.code)}">复制面试码</button>` : ""}
-                    ${t.candidateId ? `<button type="button" class="btn btn-sm btn-soft" data-intake-detail="${t.candidateId}">查看详情</button>` : ""}
+                    ${t.candidateId ? `<button type="button" class="btn btn-sm btn-soft" data-intake-detail="${t.candidateId}">查看详情与评估 →</button>` : ""}
                   </div>
                 </div>
                 <div class="intake-fields-grid">
@@ -4621,17 +6535,26 @@
                     </select>
                   </label>
                   <label class="intake-field">
-                    <span>工作年限</span>
+                    <span>毕业院校</span>
+                    <input class="input" type="text" data-intake-field="school" data-task-id="${esc(t.id)}" value="${esc(t.fields.school)}" placeholder="例如：北京邮电大学" maxlength="60">
+                  </label>
+                  <label class="intake-field">
+                    <span>经验年限</span>
                     <input class="input" type="text" data-intake-field="work_years" data-task-id="${esc(t.id)}" value="${esc(t.fields.work_years)}" placeholder="例如：5年 / 应届生" maxlength="24">
                   </label>
+                  <label class="intake-field">
+                    <span>年龄（岁）</span>
+                    <input class="input" type="number" min="15" max="80" inputmode="numeric" data-intake-field="age" data-task-id="${esc(t.id)}" value="${esc(t.fields.age)}" placeholder="例如：28">
+                  </label>
                 </div>
+                ${analysisStripHtml}
                 ${
                   t.warnings.length
                     ? `<div class="intake-warn-list">${t.warnings.map((w) => `<div>• ${esc(w)}</div>`).join("")}</div>`
                     : ""
                 }
                 <div class="intake-card-foot">
-                  <span class="faint">${t.saved ? "已保存最新修改并同步列表 ✓" : "如识别有偏差，可直接修改上方字段后点击保存"}</span>
+                  <span class="faint">${t.saved ? "已保存最新修改并同步详情页与列表 ✓" : "6 项核心指标（含年龄）与多维评估已自动写入详情页，如有偏差可当场微调保存"}</span>
                   <button type="button" class="btn btn-sm btn-primary" data-intake-save="${esc(t.id)}"${t.saving ? " disabled" : ""}>${t.saving ? "保存中…" : "保存字段修改"}</button>
                 </div>
               </div>`;
@@ -4640,35 +6563,55 @@
         </div>`
       : "";
 
-    body.innerHTML = `
-      <div class="ru-dropzone" id="intakeDropzone" role="button" tabindex="0" aria-label="拖拽或点击选择简历文件">
-        <div class="ru-drop-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="17 8 12 3 7 8"/>
-            <line x1="12" y1="3" x2="12" y2="15"/>
-          </svg>
-        </div>
-        <h4 class="ru-drop-title">拖拽简历文件到此处，或点击批量上传</h4>
-        <p class="ru-drop-sub">上传后系统将自动通过 AI 提取 <b>姓名、手机号、学历、工作年限</b> 并同步更新到候选人列表。${
-          isResumeFirst
-            ? "当前已开启「先上传简历」模式，建档后候选人即可凭姓名和手机号在前台获取面试码。"
-            : "建档后即使处于开放式模式，候选人用同一姓名和手机号领码也会自动关联本简历。"
-        }</p>
-        <button class="btn btn-primary" type="button" id="intakePickBtn">
-          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          <span>选择本地简历文件（支持多选）</span>
-        </button>
-        <div class="ru-drop-formats">
-          <span class="ru-fmt-pill rec">PDF（推荐）</span>
-          <span class="ru-fmt-pill">DOCX / DOC</span>
-          <span class="ru-fmt-pill">MD / TXT</span>
-          <span class="ru-fmt-pill">PNG / JPG / WEBP</span>
-          <span class="ru-fmt-pill">单文件 ≤ 10 MB</span>
-        </div>
-      </div>
-      ${resultsHtml}
-    `;
+    const hasTasks = state.intakeTasks.length > 0;
+    const dropzoneHtml = hasTasks
+      ? `<div class="ru-dropzone is-compact" id="intakeDropzone" role="button" tabindex="0" aria-label="继续拖拽或点击上传更多简历">
+          <div class="ru-drop-compact-left">
+            <div class="ru-drop-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+            </div>
+            <div>
+              <h4 class="ru-drop-title">继续拖拽或批量上传更多简历</h4>
+              <p class="ru-drop-sub">支持 PDF / DOCX / DOC / 图片 / MD / TXT（单文件 ≤ 10 MB，也可直接 Ctrl/Cmd + V 粘贴）</p>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-sm" type="button" id="intakePickBtn">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span>继续添加简历</span>
+          </button>
+        </div>`
+      : `<div class="ru-dropzone" id="intakeDropzone" role="button" tabindex="0" aria-label="拖拽或点击选择简历文件">
+          <div class="ru-drop-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </div>
+          <h4 class="ru-drop-title">拖拽简历文件到此处，或点击批量上传</h4>
+          <p class="ru-drop-sub">上传后将自动播放 AI 解析扫描流程，提取 <b>姓名、手机号、学历、学校、经验年限、年龄</b> 并同步至候选人详情页，同时生成 <b>5 维度简历数据分析与综合评分</b>。${
+            isResumeFirst
+              ? "当前已开启「先上传简历」模式，建档后候选人即可凭姓名和手机号在前台获取面试码。"
+              : "建档后即使处于开放式模式，候选人用同一姓名和手机号领码也会自动关联本简历。"
+          }</p>
+          <button class="btn btn-primary" type="button" id="intakePickBtn">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span>选择本地简历文件（支持多选）</span>
+          </button>
+          <div class="ru-drop-formats">
+            <span class="ru-fmt-pill rec">PDF（推荐）</span>
+            <span class="ru-fmt-pill">DOCX / DOC</span>
+            <span class="ru-fmt-pill">MD / TXT</span>
+            <span class="ru-fmt-pill">PNG / JPG / WEBP</span>
+            <span class="ru-fmt-pill">单文件 ≤ 10 MB</span>
+          </div>
+        </div>`;
+
+    body.innerHTML = `${dropzoneHtml}${resultsHtml}`;
 
     const dz = $("intakeDropzone");
     const fileInput = $("intakeFileInput");
@@ -4728,7 +6671,9 @@
               name,
               phone,
               education: (task.fields.education || "").trim(),
+              school: (task.fields.school || "").trim(),
               work_years: (task.fields.work_years || "").trim(),
+              age: String(task.fields.age || "").trim() === "" ? null : Math.round(Number(task.fields.age)),
             }),
           });
           task.saved = true;
@@ -6966,10 +8911,30 @@
 
   // ==================== 简历预览弹窗 ====================
 
+  function setPreviewFullscreen(isFull) {
+    const modal = $("previewModal");
+    const btn = $("previewFullscreen");
+    if (!modal) return;
+    const on = Boolean(isFull);
+    modal.classList.toggle("is-fullscreen", on);
+    if (btn) {
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.classList.toggle("btn-soft", on);
+      btn.title = on ? "退出全屏（Esc）" : "全屏查看简历";
+    }
+    const expIc = $("previewFsIconExpand");
+    const cmpIc = $("previewFsIconCompress");
+    const lbl = $("previewFsLabel");
+    if (expIc) expIc.classList.toggle("hide", on);
+    if (cmpIc) cmpIc.classList.toggle("hide", !on);
+    if (lbl) lbl.textContent = on ? "退出全屏" : "全屏";
+  }
+
   async function openPreviewModal(candId, attId, filename, mime) {
     const modal = $("previewModal");
     const body = $("previewBody");
     const url = `/api/admin/candidates/${candId}/attachments/${attId}`;
+    setPreviewFullscreen(false);
     $("previewTitle").textContent = filename || "附件预览";
     $("previewDownload").href = url;
     $("previewDownload").setAttribute("download", filename || "resume");
@@ -6996,6 +8961,7 @@
   }
 
   function closePreviewModal() {
+    setPreviewFullscreen(false);
     $("previewModal").classList.add("hide");
     $("previewBody").innerHTML = "";
     if ($("candPreviewModal").classList.contains("hide") && $("resumeUploadModal").classList.contains("hide")) {
@@ -7003,6 +8969,11 @@
     }
   }
 
+  if ($("previewFullscreen")) {
+    $("previewFullscreen").onclick = () => {
+      setPreviewFullscreen(!$("previewModal").classList.contains("is-fullscreen"));
+    };
+  }
   $("previewClose").onclick = closePreviewModal;
   $("previewModal").onclick = (e) => {
     if (e.target === $("previewModal")) closePreviewModal();
@@ -7386,7 +9357,7 @@
                       </td>
                       <td>
                         <div>${esc(sc.interviewer_name || "未指定面试官")}</div>
-                        <div class="who-sub">${esc(sc.location || "飞书视频会议")}</div>
+                        <div class="who-sub">${esc(sc.location || "线下")}</div>
                       </td>
                       <td>${esc(sc.bot_name || "默认配置")}</td>
                       <td>
@@ -7994,28 +9965,80 @@
 
   // ==================== 安排面试并同步飞书日历弹窗 ====================
 
+  const DEFAULT_OFFLINE_INTERVIEWER = "管理员";
+  const DEFAULT_OFFLINE_OPEN_ID = "";
+  const DEFAULT_INTERVIEW_LOCATION = "线下";
+  let sfEndTimeManual = false;
+
+  function isOfflineInterviewLocation(loc) {
+    const s = String(loc || "").trim();
+    if (!s) return true;
+    return !/飞书|腾讯|视频|线上|zoom|teams|电话|语音|meeting/i.test(s);
+  }
+
+  function addOneHourHHMM(hhmm) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
+    if (!m) return "15:00";
+    const totalMin = Number(m[1]) * 60 + Number(m[2]) + 60;
+    if (totalMin >= 24 * 60) return "23:59";
+    const hh = String(Math.floor(totalMin / 60)).padStart(2, "0");
+    const mm = String(totalMin % 60).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+
+  function pickPreferredScheduleBot(bots) {
+    const active = (bots || []).filter((b) => b.enabled);
+    return (
+      active.find((b) => b.calendar_sync_enabled && b.app_id) ||
+      active.find((b) => b.calendar_sync_enabled) ||
+      active[0] ||
+      null
+    );
+  }
+
+  function shanghaiTomorrowDateStr() {
+    const tomorrow = new Date(Date.now() + 24 * 3600 * 1000);
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Shanghai",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(tomorrow);
+      const get = (t) => parts.find((p) => p.type === t)?.value;
+      const y = get("year");
+      const m = get("month");
+      const d = get("day");
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch {}
+    const yyyy = tomorrow.getFullYear();
+    const mm = String(tomorrow.getMonth() + 1).padStart(2, "0");
+    const dd = String(tomorrow.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
   async function openScheduleModal(cand) {
     if (!state.bots.length) await loadBots().catch(() => {});
     $("scheduleFormErr").textContent = "";
     $("sfSessionId").value = String(cand.id);
-    $("scheduleModalTitle").textContent = `安排面试并同步飞书日历 · ${cand.name}`;
-    $("sfTitle").value = `${cand.job_title || "GEO 运营"}复试 - ${cand.name}`;
+    const stKey = getEffectiveStatus(cand);
+    const roundName = stKey === "first_done" || stKey === "second_round" ? "复试" : "初试";
+    $("scheduleModalTitle").textContent = `安排${roundName}并同步飞书日历 · ${cand.name}`;
+    $("sfTitle").value = `${cand.job_title || "GEO 运营"}${roundName} - ${cand.name}`;
 
-    // 默认明天 14:00 - 15:00
-    const tomorrow = new Date(Date.now() + 24 * 3600 * 1000);
-    const yyyy = tomorrow.getFullYear();
-    const mm = String(tomorrow.getMonth() + 1).padStart(2, "0");
-    const dd = String(tomorrow.getDate()).padStart(2, "0");
-    $("sfDate").value = `${yyyy}-${mm}-${dd}`;
+    // 默认明天 14:00 - 15:00，线下面试自动预设面试官、飞书 Open ID 与日历机器人
+    $("sfDate").value = shanghaiTomorrowDateStr();
     $("sfStartTime").value = "14:00";
     $("sfEndTime").value = "15:00";
-    $("sfInterviewer").value = state.me?.name || "";
-    $("sfInterviewerOpenId").value = "";
-    $("sfLocation").value = "飞书视频会议";
+    sfEndTimeManual = false;
+    $("sfInterviewer").value = DEFAULT_OFFLINE_INTERVIEWER;
+    $("sfInterviewerOpenId").value = DEFAULT_OFFLINE_OPEN_ID;
+    $("sfLocation").value = DEFAULT_INTERVIEW_LOCATION;
     $("sfNotes").value = "";
 
     const sel = $("sfBotId");
     const activeBots = (state.bots || []).filter((b) => b.enabled);
+    const preferredBot = pickPreferredScheduleBot(activeBots);
     sel.innerHTML =
       `<option value="">自动选择已绑定飞书机器人</option>` +
       activeBots
@@ -8024,9 +10047,40 @@
             `<option value="${b.id}">${esc(b.name)}${b.calendar_sync_enabled && b.app_id ? "（支持飞书日历）" : "（仅群通知）"}</option>`,
         )
         .join("");
+    sel.value = preferredBot ? String(preferredBot.id) : "";
 
     $("scheduleModal").classList.remove("hide");
   }
+
+  function syncScheduleEndTimeFromStart() {
+    const startVal = $("sfStartTime").value;
+    if (!startVal) return;
+    const endVal = $("sfEndTime").value;
+    if (!sfEndTimeManual || !endVal || endVal <= startVal) {
+      $("sfEndTime").value = addOneHourHHMM(startVal);
+    }
+  }
+  $("sfStartTime").addEventListener("change", syncScheduleEndTimeFromStart);
+  $("sfStartTime").addEventListener("input", syncScheduleEndTimeFromStart);
+  $("sfEndTime").addEventListener("input", () => {
+    sfEndTimeManual = Boolean($("sfEndTime").value);
+  });
+
+  function ensureOfflineScheduleDefaults() {
+    if (!isOfflineInterviewLocation($("sfLocation").value)) return;
+    if (!$("sfInterviewer").value.trim()) {
+      $("sfInterviewer").value = DEFAULT_OFFLINE_INTERVIEWER;
+    }
+    if (!$("sfInterviewerOpenId").value.trim()) {
+      $("sfInterviewerOpenId").value = DEFAULT_OFFLINE_OPEN_ID;
+    }
+    if (!$("sfBotId").value) {
+      const preferredBot = pickPreferredScheduleBot(state.bots);
+      if (preferredBot) $("sfBotId").value = String(preferredBot.id);
+    }
+  }
+  $("sfLocation").addEventListener("change", ensureOfflineScheduleDefaults);
+  $("sfLocation").addEventListener("blur", ensureOfflineScheduleDefaults);
 
   function closeScheduleModal() {
     $("scheduleModal").classList.add("hide");
@@ -8052,9 +10106,18 @@
       errEl.textContent = "结束时间必须晚于开始时间";
       return;
     }
+    const locationVal = $("sfLocation").value.trim() || DEFAULT_INTERVIEW_LOCATION;
+    const offline = isOfflineInterviewLocation(locationVal);
+    const interviewerVal = $("sfInterviewer").value.trim() || (offline ? DEFAULT_OFFLINE_INTERVIEWER : "");
+    let openIdVal = $("sfInterviewerOpenId").value.trim();
+    if (!openIdVal && (offline || interviewerVal === "管理员" || interviewerVal === "招聘负责人")) {
+      openIdVal = DEFAULT_OFFLINE_OPEN_ID;
+    }
+    const preferredBot = pickPreferredScheduleBot(state.bots);
+    const botVal = $("sfBotId").value || (preferredBot ? String(preferredBot.id) : "");
+
     btn.disabled = true;
     try {
-      const botVal = $("sfBotId").value;
       const r = await api(`/candidates/${sessionId}/schedules`, {
         method: "POST",
         body: JSON.stringify({
@@ -8062,9 +10125,9 @@
           title: $("sfTitle").value.trim(),
           start_at: startIso,
           end_at: endIso,
-          interviewer_name: $("sfInterviewer").value.trim(),
-          interviewer_open_id: $("sfInterviewerOpenId").value.trim(),
-          location: $("sfLocation").value.trim(),
+          interviewer_name: interviewerVal,
+          interviewer_open_id: openIdVal,
+          location: locationVal,
           notes: $("sfNotes").value.trim(),
         }),
       });
@@ -8085,7 +10148,10 @@
     if (!$("jobPreviewModal").classList.contains("hide")) closeJobPreviewModal();
     else if (!$("jobStudioModal").classList.contains("hide")) closeJobStudioModal();
     else if (!$("jobCreateModal").classList.contains("hide")) closeJobCreateModal();
-    else if (!$("previewModal").classList.contains("hide")) closePreviewModal();
+    else if (!$("previewModal").classList.contains("hide")) {
+      if ($("previewModal").classList.contains("is-fullscreen")) setPreviewFullscreen(false);
+      else closePreviewModal();
+    }
     else if (!$("intakeResumeModal").classList.contains("hide")) closeIntakeResumeModal();
     else if (!$("resumeUploadModal").classList.contains("hide")) closeResumeUploadModal();
     else if (!$("scheduleModal").classList.contains("hide")) closeScheduleModal();
@@ -8094,15 +10160,25 @@
     else if (!$("botModal").classList.contains("hide")) closeBotModal();
     else if (!$("aiTokenModal").classList.contains("hide")) closeAiTokenModal();
     else if (!$("candPreviewModal").classList.contains("hide")) closeCandidatePreview();
+    else if ($("shell")?.classList.contains("nav-open")) closeMobileNav();
   });
 
   // ==================== 导航与筛选交互 ====================
 
-  function openMobileNav() { $("shell").classList.add("nav-open"); }
-  function closeMobileNav() { $("shell").classList.remove("nav-open"); }
+  function openMobileNav() {
+    $("shell").classList.add("nav-open");
+    document.body.classList.add("nav-drawer-open");
+  }
+  function closeMobileNav() {
+    $("shell").classList.remove("nav-open");
+    document.body.classList.remove("nav-drawer-open");
+  }
   $("navOpen").onclick = openMobileNav;
   $("navClose").onclick = closeMobileNav;
   $("navOverlay").onclick = closeMobileNav;
+  if ($("toolbarBackBtn")) {
+    $("toolbarBackBtn").onclick = () => goList(true);
+  }
 
   $("brandHome").onclick = (e) => {
     e.preventDefault();
@@ -8113,11 +10189,13 @@
   function resetFilters() {
     state.navPreset = "all";
     state.status = "all";
+    state.rejectedStage = "all";
     state.agent = "all";
     state.track = "all";
     state.recommendation = "all";
     state.sort = "score_desc";
     state.q = "";
+    state.page = 1;
     $("searchInput").value = "";
     $("agentFilter").value = "all";
     $("trackFilter").value = "all";
@@ -8130,14 +10208,11 @@
       const k = btn.dataset.nav;
       resetFilters();
       state.navPreset = k;
-      if (k === "priority") {
-        state.recommendation = "优先约面";
-        $("recFilter").value = "优先约面";
-      } else if (k === "needs_review") {
+      if (k === "needs_review") {
         state.recommendation = "needs_review";
         $("recFilter").value = "needs_review";
       } else if (k === "invite") {
-        state.status = "invite";
+        state.status = "in_interview";
       }
       await goList();
     };
@@ -8155,6 +10230,7 @@
 
   $("jobSelect").onchange = async (e) => {
     state.selectedJob = e.target.value || "all";
+    state.page = 1;
     syncJobShortcutLinks();
     if (state.view === "analytics") {
       await Promise.all([loadStats({ skipAnalyticsRender: true }), loadAnalyticsPool({ skipRender: true })]);
@@ -8166,21 +10242,130 @@
 
   document.querySelectorAll("#statusTabs .status-tab").forEach((btn) => {
     btn.onclick = () => {
-      state.status = btn.dataset.status;
-      state.navPreset = state.status === "invite" ? "invite" : "all";
+      const nextSt = btn.dataset.status;
+      if (nextSt !== "rejected") state.rejectedStage = "all";
+      state.status = nextSt;
+      state.page = 1;
+      state.navPreset = ["first_pending", "first_done", "second_round"].includes(nextSt) ? "invite" : "all";
       updateNavActive();
       loadList();
     };
   });
 
-  $("agentFilter").onchange = (e) => { state.agent = e.target.value; loadList(); };
-  $("trackFilter").onchange = (e) => { state.track = e.target.value; loadList(); };
-  $("recFilter").onchange = (e) => { state.recommendation = e.target.value; loadList(); };
-  $("sortSelect").onchange = (e) => { state.sort = e.target.value; loadList(); };
+  document.querySelectorAll("#rejectStageBar .reject-stage-pill").forEach((pill) => {
+    pill.onclick = () => {
+      state.status = "rejected";
+      state.rejectedStage = pill.dataset.rejectStage || "all";
+      state.page = 1;
+      state.navPreset = "all";
+      updateNavActive();
+      loadList();
+    };
+  });
+
+  $("agentFilter").onchange = (e) => { state.agent = e.target.value; state.page = 1; loadList(); };
+  $("trackFilter").onchange = (e) => { state.track = e.target.value; state.page = 1; loadList(); };
+  $("recFilter").onchange = (e) => { state.recommendation = e.target.value; state.page = 1; loadList(); };
+  $("sortSelect").onchange = (e) => { state.sort = e.target.value; state.page = 1; loadList(); };
+
+  // 短名单 Pairwise 相对排序弹窗逻辑
+  function openPairwiseModal() {
+    const modal = $("pairwiseModal");
+    const body = $("pairwiseBody");
+    if (!modal || !body) return;
+    const scoredItems = (state.items || []).filter((x) => x.total != null).slice(0, 20);
+    if (scoredItems.length < 2) {
+      showToast("当前列表中已完成评分的候选人不足 2 位，无法对比");
+      return;
+    }
+    const defaultIds = new Set(scoredItems.slice(0, Math.min(4, scoredItems.length)).map((x) => x.id));
+    body.innerHTML = `
+      <div class="muted" style="font-size:13px;line-height:1.6;margin-bottom:12px">
+        勾选 <strong>2–6 位</strong>已评分候选人，系统将执行 <strong>正反位次交换（Swap-Position）两两对比 + Bradley-Terry 聚合</strong>，消除位置偏置并给出客观优先约面顺序。
+      </div>
+      <div id="pairwisePickList" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin-bottom:14px">
+        ${scoredItems
+          .map(
+            (c) => `<label style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--color-line);border-radius:8px;cursor:pointer;font-size:13px">
+              <input type="checkbox" class="pw-chk" value="${c.id}"${defaultIds.has(c.id) ? " checked" : ""}>
+              <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><strong>${esc(c.name)}</strong> <span class="faint">${c.total}分${c.domain_fit_tier ? `·${esc(c.domain_fit_tier)}` : ""}</span></span>
+            </label>`,
+          )
+          .join("")}
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+        <button class="btn btn-primary btn-sm" type="button" id="runPairwiseBtn">开始两两对比排序</button>
+        <span class="faint" id="pairwiseHint" style="font-size:12px">建议选择分数接近的短名单候选人（2–6 人）</span>
+      </div>
+      <div id="pairwiseResult"></div>
+    `;
+    modal.classList.remove("hide");
+    $("runPairwiseBtn").onclick = async () => {
+      const ids = Array.from(body.querySelectorAll(".pw-chk:checked")).map((el) => Number(el.value));
+      if (ids.length < 2 || ids.length > 6) {
+        showToast("请勾选 2 到 6 位候选人");
+        return;
+      }
+      const btn = $("runPairwiseBtn");
+      const out = $("pairwiseResult");
+      btn.disabled = true;
+      btn.textContent = "AI 双向对比计算中…";
+      out.innerHTML = `<div class="empty-state" style="padding:20px">正在执行位置交换两两对比与 Bradley-Terry 排序…</div>`;
+      try {
+        const res = await api("/candidates/pairwise-compare", {
+          method: "POST",
+          body: JSON.stringify({ session_ids: ids }),
+        });
+        out.innerHTML = `
+          <div style="margin-bottom:10px;font-size:12.5px" class="muted">
+            排序方式：<strong>${esc(res.method === "ai_swap_pairwise" ? "AI 位置交换双向对比" : "规则兜底对比")}</strong> · 模型 ${esc(res.model)}
+          </div>
+          <div class="v2-cv-list" style="margin-bottom:14px">
+            ${(res.ranking || [])
+              .map(
+                (r) => `<div class="v2-cv-row">
+                  <div class="v2-cv-head">
+                    <span><strong>#${r.rank} ${esc(r.name)}</strong> <span class="tag tag-blue" style="margin-left:6px">BT ${r.bt_rating}</span> <span class="faint" style="margin-left:6px">初面 ${r.pointwise_total}${r.composite_score != null ? ` · 综合 ${r.composite_score}` : ""}</span></span>
+                    <span class="faint">${r.wins}胜 ${r.ties}平 ${r.losses}负</span>
+                  </div>
+                  <div class="v2-cv-note">${esc(r.edge_summary)}</div>
+                </div>`,
+              )
+              .join("")}
+          </div>
+          <details>
+            <summary style="cursor:pointer;font-size:12.5px;color:var(--color-muted)">查看全部两两对决明细（${(res.matches || []).length} 组）</summary>
+            <div class="v2-cv-list" style="margin-top:8px">
+              ${(res.matches || [])
+                .map((m) => {
+                  const winLabel = m.winner_id === m.a_id ? `${m.a_name} 胜` : m.winner_id === m.b_id ? `${m.b_name} 胜` : "平局";
+                  return `<div class="v2-cv-row"><div class="v2-cv-head"><span>${esc(m.a_name)} vs ${esc(m.b_name)}</span><span class="tag ${m.consistent_across_swap ? "tag-good" : "tag-warn"}">${esc(winLabel)}</span></div><div class="v2-cv-note">${esc(m.key_reason)}</div></div>`;
+                })
+                .join("")}
+            </div>
+          </details>
+        `;
+      } catch (err) {
+        out.innerHTML = `<div class="err-banner">${esc(err.message || "对比失败")}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "重新对比排序";
+      }
+    };
+  }
+
+  if ($("openPairwiseBtn")) $("openPairwiseBtn").onclick = openPairwiseModal;
+  if ($("pairwiseClose")) $("pairwiseClose").onclick = () => $("pairwiseModal")?.classList.add("hide");
+  if ($("pairwiseModal")) {
+    $("pairwiseModal").onclick = (e) => {
+      if (e.target === $("pairwiseModal")) $("pairwiseModal").classList.add("hide");
+    };
+  }
 
   let qTimer = null;
   $("searchInput").oninput = (e) => {
     state.q = e.target.value;
+    state.page = 1;
     clearTimeout(qTimer);
     qTimer = setTimeout(loadList, 220);
   };
@@ -8198,6 +10383,9 @@
   };
 
   function handleRouteChange() {
+    if ($("candPreviewModal") && !$("candPreviewModal").classList.contains("hide")) {
+      closeCandidatePreview();
+    }
     const r = parseRoute();
     if (r.view === "analytics") goAnalytics(false);
     else if (r.view === "settings") goSettings(false);
@@ -8211,6 +10399,19 @@
 
   window.addEventListener("popstate", handleRouteChange);
   window.addEventListener("hashchange", handleRouteChange);
+
+  let detailScrollRaf = 0;
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (state.view !== "detail" || detailScrollRaf) return;
+      detailScrollRaf = requestAnimationFrame(() => {
+        detailScrollRaf = 0;
+        syncDetailStickyNav();
+      });
+    },
+    { passive: true },
+  );
 
   // ==================== 初始化（SSR 壳层秒开 + 首屏原子提交 + 后台静默补齐） ====================
 

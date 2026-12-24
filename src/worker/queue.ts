@@ -8,8 +8,27 @@ export interface Task {
   max_attempts: number;
 }
 
-export async function enqueue(q: Db | Tx, kind: string, payload: Record<string, unknown>): Promise<void> {
-  await q.query("INSERT INTO tasks (kind, payload) VALUES ($1, $2)", [kind, payload]);
+export interface EnqueueOptions {
+  maxAttempts?: number;
+  delaySeconds?: number;
+}
+
+export async function enqueue(
+  q: Db | Tx,
+  kind: string,
+  payload: Record<string, unknown>,
+  opts?: EnqueueOptions,
+): Promise<void> {
+  const maxAttempts = opts?.maxAttempts != null ? Math.max(1, Math.min(10, Math.round(opts.maxAttempts))) : 3;
+  const delaySeconds = opts?.delaySeconds != null ? Math.max(0, Math.round(opts.delaySeconds)) : 0;
+  if (delaySeconds > 0) {
+    await q.query(
+      "INSERT INTO tasks (kind, payload, max_attempts, run_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4))",
+      [kind, payload, maxAttempts, delaySeconds],
+    );
+    return;
+  }
+  await q.query("INSERT INTO tasks (kind, payload, max_attempts) VALUES ($1, $2, $3)", [kind, payload, maxAttempts]);
 }
 
 /** 领取一个待执行任务。锁超过 10 分钟视为执行者已退出，可重新领取。 */

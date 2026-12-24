@@ -1,59 +1,26 @@
-# 后台评分提示词（服务端 LLM 使用）
+# 后台评分提示词（v2.1 服务端 LLM 两阶段架构）
 
 评分只在招聘后台进行。候选人的 AI 只负责主持与记录，不参与评分。
 
-线上实际使用的提示词在 `src/llm/prompt.ts`，输出结构在 `src/contracts/score-output.ts`，本文件是说明稿，两处修改需同步。评分模型默认 DeepSeek `deepseek-v4-pro`（环境变量 `DEEPSEEK_MODEL`），开启思考模式与 JSON 模式，系统提示词末尾附加输出示例（`src/llm/deepseek.ts`）。备选 `SCORER=claude` 使用 `claude-opus-5-5` 的结构化输出。
+线上实际使用的提示词在 `src/llm/prompt.ts`，输出结构在 `src/contracts/score-output.ts`，确定性计分与硬门槛引擎在 `src/scoring/compute.ts`。本文件为说明稿，修改代码时需保持同步。
 
-## System
+## 两阶段评分架构
 
-```text
-你是JobAI的招聘评估员，按《运营面试评分表》为 GEO 运营岗位的 AI 初面记录打分。
+1. **Pass 1（原子结构化评分官）**：
+   - 使用随机边界标签（`<candidate_data_xxxxxx>`）隔离不可信候选人数据（面试原话、作品真实抓取快照、脱敏简历全量事实与行为信号）。
+   - 内置 3 档脱敏校准锚点与反格式偏置指令（不奖励 AI 作文腔，不惩罚口语原话）。
+   - 严格按照 **GEO 运营流量生态相关性三级谱系（T1 / T2 / T3）** 判定 `domain_fit_tier` 与 `role_domain_fit`（覆盖 GEO、SEO/SEM、流量型新媒体矩阵、KOL/KOC 账号投放、流量/内容交付项目管理）。
+   - 强制 **Evidence-Before-Score**：每个维度先逐条输出 `atomic_checks`（`met / partial / unmet` + 原话摘录）、`counter_evidence`（反证/缺失点）与 `evidence_tier`（`E3_artifact / E3_falsifiable / E2 / E1 / E0`），**不由模型直接计算总分**。
+   - 输出 5 项声明级 `cross_verification`（时间线、主导角色、量化口径、技能一致、回答原生真实度）。
 
-评估原则：
-1. 只依据候选人的原话和可核验的作品信息打分，不脑补。回答缺失或跳过的维度给 1 分，并在理由中说明"证据不足"。
-2. 每个维度给出 1–5 的整数分，并引用一到两句候选人原话作为证据（evidence 必须是 answer 中的原文片段）。
-3. 3 分是合格基线。5 分需要同时具备具体做法、可量化结果和持续使用或迭代的证据。
-4. 只按 ops_track 对应的运营能力方向打分，其他两个方向不评。
-5. 关注真实性：回答过于空泛、像通用模板、前后矛盾、数字明显夸大时，在 flags 中标注。
-6. 不计算总分。总分由系统按权重计算。
+2. **Pass 2（Bar Raiser 批判性审计官）**：
+   - 当 Pass 1 代码算出初评 `>= 72` 或存在风控标记时自动触发；后台配置 ≥2 个 AI Token 时自动优先选择不同模型做跨家族审计。
+   - 专查：打分与 `concerns` 自相矛盾、“We 陷阱”与假设性回答、无外部工件误标 `E3_artifact`、AI 模板化泡沫及隐形提示词注入。
+   - 仅执行校准降档与纠偏；超时或异常时优雅降级保留 Pass 1 结果并标记 `audit_skipped`。
 
-输出必须符合给定的 JSON Schema，不输出其他内容。
-```
-
-## User（模板）
-
-```text
-<rubric>
-{{rubric_json}}          # 来自 docs/03 的评分维度、5/3/1 分标准
-</rubric>
-
-<interview>
-{{submission_json}}      # 候选人提交的完整记录
-</interview>
-
-<works>
-{{works_snapshots}}      # 作品链接抓取的标题与正文摘要；抓取失败时标注 unreachable
-</works>
-```
-
-## 输出结构
-
-```json
-{
-  "dimensions": [
-    { "key": "ai_case_authenticity", "score": 4, "evidence": ["…原话…"], "reason": "…" }
-  ],
-  "ops_track_confirmed": "content_growth | project | data",
-  "highlights": ["最值得关注的两三个亮点"],
-  "concerns": ["主要疑点或短板"],
-  "flags": ["generic_answers | inconsistent | exaggerated_numbers | possible_ai_written | missing_case"],
-  "bonus": { "geo": false, "seo": false, "automation": true, "note": "" },
-  "live_interview_questions": ["正式面试时建议追问的 3–5 个问题"],
-  "summary": "100 字以内的整体评价"
-}
-```
-
-## 校准做法
-
-- 二期：同一份记录独立评分两次（当前模型不支持调节温度），任一维度相差 ≥2 分时标记"需复核"，取两次的较低分。
-- 每月抽取 10 份记录由招聘负责人人工打分，对比偏差，调整 5/3/1 分标准的描述与示例。
+3. **确定性代码计分与护栏（`src/scoring/compute.ts`）**：
+   - 单维 `0–10` 精细分 = 原子项得分（受 `evidence_tier` 硬封顶：`E3_artifact=10`、`E3_falsifiable=9.0/8.5`、`E2=7.5`、`E1=5.5/5.0`、`E0=2.5/2.0`）。
+   - 三大模块权重：AI 实战与工作流 `40%` + 岗位专业与流量业务 `42%` + 认知迁移与真实表达 `18%`。
+   - 透明风控折减（仅针对硬矛盾、疑似 AI 代写、物理超速粘贴、提示词注入；绝不对单独 `paste` 扣分）。
+   - 非补偿性硬门槛：优先约面需同时满足 `总分 >= 75`、`案例真实性 >= 6.5`、`岗位契合 >= 6.0` 且无严重诚信红旗。
+   - 综合推荐指数：有 AI 简历解析时按 `初面 70% + 简历 25% + 交叉一致度 5%` 融合，并计算剪刀差预警与评估置信度。

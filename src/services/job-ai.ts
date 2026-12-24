@@ -213,6 +213,7 @@ language: zh-CN
 duration: 10-15 分钟
 questions: 10
 submit_api: https://jobai.example.com/api/v1/sessions/{code}/submission
+resume_upload_api: https://jobai.example.com/api/v1/sessions/{code}/resume
 start_api: https://jobai.example.com/api/v1/sessions/{code}/start
 mcp_server: https://jobai.example.com/mcp
 paste_url: https://jobai.example.com/submit?code={code}

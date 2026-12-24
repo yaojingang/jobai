@@ -16,6 +16,23 @@ export interface QaItem {
   follow_ups?: { question: string; answer: string }[];
 }
 
+export interface SubmissionResume {
+  status?: "provided" | "skipped" | "already_on_file";
+  source?: "uploaded_attachment" | "file_extracted" | "chat_text";
+  filename?: string;
+  mime_type?: string;
+  content?: string;
+  attachment_id?: number;
+  char_count?: number;
+  note?: string;
+}
+
+export interface TranscriptEntry {
+  role: "assistant" | "user";
+  content: string;
+  timestamp?: string;
+}
+
 export interface Submission {
   schema: "jobai.interview.v1";
   code: string;
@@ -32,6 +49,8 @@ export interface Submission {
     message?: string;
     questions_for_host?: string;
   };
+  resume?: SubmissionResume;
+  transcript?: TranscriptEntry[];
   started_at?: string;
   ended_at?: string;
   confirmed_by_candidate: true;

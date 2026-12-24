@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>登录 · JobAI 招聘中台</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f62fe'/%3E%3Cpath d='M16 7 7 11.5 16 16l9-4.5L16 7zm-9 9.5L16 21l9-4.5m-18 4L16 25l9-4.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/assets/base.css">
@@ -28,11 +28,16 @@
   .auth-or::before, .auth-or::after { content: ""; flex: 1; height: 1px; background: var(--color-line); }
   .auth-error { min-height: 18px; font-size: 12px; color: var(--color-danger-text); }
   .auth-error:empty { display: none; }
-  .auth-foot { padding: 20px; text-align: center; font-size: 11.5px; color: var(--color-faint); }
+  .auth-foot { padding: 20px 20px calc(20px + env(safe-area-inset-bottom, 0px)); text-align: center; font-size: 11.5px; color: var(--color-faint); }
   .hide { display: none !important; }
-  @media (max-width: 480px) {
-    .auth-top { padding: 16px; }
-    .auth-card { padding: 24px; }
+  @media (max-width: 640px) {
+    .auth-top { padding: 14px 16px; }
+    .auth-brand strong { font-size: 14px; }
+    .auth-center { padding: 16px; }
+    .auth-card { padding: 22px 18px; }
+    .auth-card h1 { font-size: 20px; line-height: 28px; }
+    .auth-field .input { min-height: 44px; height: 44px; font-size: 16px; }
+    .auth-stack .btn { width: 100%; min-height: 44px; font-size: 14px; }
   }
 </style>
 </head>
@@ -73,7 +78,7 @@
     </section>
   </main>
 
-  <footer class="auth-foot">JobAI 开源版 · AI 初面招聘工作台</footer>
+  <footer class="auth-foot">JobAI 系统 · AI 初面招聘工作台</footer>
 </div>
 
 <script>

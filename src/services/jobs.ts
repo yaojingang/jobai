@@ -1,5 +1,6 @@
+import type { JobRubricConfig } from "../contracts/rubric.js";
 import type { Db } from "../db/pool.js";
-import type { Brief } from "./brief.js";
+import { ensureOpenModeResumeProtocol, type Brief } from "./brief.js";
 import { resolveActiveBrief } from "./releases.js";
 
 export type JobStatus = "active" | "draft" | "archived";
@@ -64,6 +65,7 @@ export interface JobRow {
   brief_markdown: string;
   brief_version: string;
   scoring_prompt: string;
+  rubric_config?: JobRubricConfig | null;
   page_mode: JobPageMode;
   page_config: JobPageConfig;
   custom_page_html: string;
@@ -109,83 +111,78 @@ export const DEFAULT_GEO_OPS_PAGE_CONFIG: Required<Omit<JobPageConfig, "sim">> &
   skills: "GEO, AI 工作流, 内容运营, 增长运营, 项目管理, 数据分析, SEO",
   hero_title: "招能一起做 GEO 项目的运营同事",
   hero_lead: [
-    "你好，这份工作的目标是帮助客户提升品牌和内容在 AI 搜索、AI 问答中的可见度。",
-    "我很看重你实际使用 AI 的能力：能把它用进日常工作，做成可以反复使用的工具或流程，并带来具体的效率提升或业务结果。",
-    "所以初面也直接交给你的 AI：领取面试码后，把一段指令复制到你常用的 AI 工作台，它会以我的名义和你聊 10 个问题。记录经你确认后发给我，我会亲自看。",
+    "这份工作帮客户提升品牌在 AI 搜索与问答中的可见度，我看重你能把 AI 真正用进日常工作，沉淀成可复用的工具或流程。",
+    "初面也交给你常用的 AI：领码后复制指令开始 10 题对话，记录经你确认后提交，我会亲自看。",
   ],
-  hero_facts: ["10 个个性化问题 · 约 10–15 分钟", "支持打字或语音输入", "3 个工作日内亲自回复"],
-  how_title: "四步完成初面，用你最顺手的 AI 就行",
-  how_sub: "候选人用什么工具、能否顺畅跑通 AI 协作，本身就是这份岗位最真实的沟通起点。",
+  hero_facts: ["10 题 · 约 10–15 分钟", "支持打字或语音", "3 个工作日内回复"],
+  how_title: "四步完成 AI 初面",
+  how_sub: "",
   role_kicker: "THE ROLE · GEO OPS",
-  role_title: "岗位职责与期待的伙伴",
-  role_sub: "我们不追求堆砌简历关键词，更看重真实做过的项目、清晰的拆解思路和对交付结果的负责。",
+  role_title: "岗位职责与要求",
+  role_sub: "",
   responsibilities: [
     {
       title: "需求与内容规划",
-      desc: "理解客户业务和用户需求，整理用户会问的问题，制定内容方向和项目计划。",
+      desc: "梳理客户业务与用户高频提问，制定内容方向与项目计划。",
     },
     {
       title: "交付与协同推进",
-      desc: "推进内容制作、发布和项目交付，与客户、协作同事沟通，把进度和质量落实好。",
+      desc: "推进内容生产、发布与交付，协同客户及团队把控进度与质量。",
     },
     {
       title: "AI 可见度复盘",
-      desc: "跟踪品牌在 AI 回答中的出现、引用情况，结合数据复盘，持续调整运营动作。",
+      desc: "追踪品牌在 AI 回答中的展现与引用，结合数据复盘优化动作。",
     },
     {
       title: "工作流 AI 提效",
-      desc: "用 AI 改进内容处理、数据整理、报告输出等工作，逐步减少重复劳动。",
+      desc: "用 AI 改进内容处理、数据整理与报告输出，减少重复劳动。",
     },
   ],
   qualifications: [
     {
-      title: "真实的 AI 实战案例",
-      desc: "最好亲手搭过能持续使用的小工具或工作流，讲得清原来的问题、实现过程，以及最后带来了什么变化。",
+      title: "AI 实战案例",
+      desc: "有亲手搭建的可复用 AI 工具或工作流，讲清背景、做法与结果。",
     },
     {
-      title: "拿得出手的业务强项",
-      desc: "内容、增长、用户、渠道运营，或项目管理、数据分析任一方向，并有具体案例支撑。",
+      title: "核心业务强项",
+      desc: "内容、增长、用户/渠道运营、项目管理或数据分析任一方向有实战案例。",
     },
     {
-      title: "主动推进与结果兜底",
-      desc: "能主动学习、推动事情，遇到问题愿意拆解和尝试，也会检查 AI 的输出，对交付结果负责。",
+      title: "主动推进与兜底",
+      desc: "主动拆解问题、推动落地，校验 AI 输出并对交付结果负责。",
     },
   ],
   bonus_pill: "加分项",
-  bonus_text: "有 GEO、SEO 或自动化工作流经验。暂时没有 GEO 经验，但有扎实的 AI 应用能力和运营案例，也非常欢迎来聊。",
+  bonus_text: "有 GEO / SEO 或自动化工作流经验；无 GEO 经验但 AI 实战与运营案例扎实同样欢迎。",
   sim: {
-    open_user: "请帮我完成JobAI「GEO 运营」岗位的 AI 初面，按面试说明以招聘负责人的名义开始一对一面试。",
-    open_ai:
-      "你好，我是招聘负责人。为了让问题更贴合你的实际工作，我可以参考你在这里的近期项目吗？原始记录不会上传，你也可以选择不授权，用两三句话口述背景。",
-    qa_ai_meta: "第 4 / 10 题 · 结合背景个性化提问",
-    qa_ai:
-      "看到你之前搭过内容数据日报流程，能讲讲以前不用 AI 时是怎么做的？现在改成了固定脚本还是工作流，大概省了多少时间？",
-    qa_user:
-      "以前每周一要手动从三个后台导表格，大约花 3 小时；后来我用提示词加定时脚本自动汇总，现在 15 分钟复核完发出…",
-    confirm_ai:
-      "我已整理好你的 200 字背景摘要、10 个问答原话和 2 个作品链接。请先检查一遍，确认无误我就提交给招聘负责人，可以吗？",
+    open_user: "请按面试说明，以招聘负责人的名义开始「GEO 运营」AI 初面。",
+    open_ai: "你好，我是招聘负责人。我可以参考你在这里的近期项目来出题吗？原始记录绝不上传，也可以不授权，直接口述背景。",
+    qa_ai_meta: "第 4 / 10 题",
+    qa_ai: "看到你搭过内容数据日报流程，以前手动怎么做？改成 AI 流程后省了多少时间？",
+    qa_user: "以前每周一手动导表要 3 小时，后来用提示词加定时脚本汇总，现在 15 分钟复核完发出…",
+    confirm_ai: "已整理好 200 字背景摘要、10 个问答和作品链接，请先过目，确认无误后我就提交。",
     confirm_user: "没问题，确认提交！",
   },
   faqs: [
     {
-      q: "可以用语音回答吗？中途有事能暂停吗？",
-      a: "可以。手机端或电脑端用语音转文字回答都完全支持，AI 会按你的原话记录（只修明显同音错字，不会替你润色或代答）。中途随时可以对 AI 说“暂停”“跳过”或“结束”，面试码 7 天内有效。",
+      q: "可以用语音回答吗？中途能暂停吗？",
+      a: "可以。支持打字或语音转文字，AI 如实记录原话不代答。中途随时可说“暂停”“跳过”或“结束”，面试码 7 天有效。",
     },
     {
-      q: "AI 会不会把我的历史对话、私人记忆或公司文件传出去？",
-      a: "不会。AI 在开场时会先征求你的同意，你完全可以选择不同意，改用两三句话口述背景。即使授权参考，也只在你本地用来出题，最终只提交你亲自预览确认过的 200 字背景摘要、10 个问答和补充作品。",
+      q: "AI 会把我的历史对话或私人文件传出去吗？",
+      a: "不会。历史记录仅在本地用于出题（也可拒绝授权，改用两三句话口述背景），最终只提交你亲自确认过的摘要、问答和补充作品。",
     },
     {
-      q: "如果我的 AI 说“无法打开网页链接”或“无法自动提交”怎么办？",
-      a: "两种情况都有一键兜底：开场打不开链接时，在上方切换到「完整离线指令」整段复制即可；聊完 10 题后若 AI 无法发网络请求，AI 会输出一段 JSON 代码块，复制后打开粘贴提交页贴进去就能立即完成提交。",
+      q: "AI 提示“打不开链接”或“无法自动提交”怎么办？",
+      a: "打不开链接时，切换并复制上方「完整离线指令」即可；无法自动提交时，复制 AI 输出的 JSON 到粘贴提交页即可完成。",
     },
     {
-      q: "我没有做过 GEO，只做过内容 / 增长 / 项目管理，值得参加吗？",
-      a: "非常欢迎。GEO 还是一个很新的领域，我们最看重的是你把 AI 真正用进日常工作的能力，以及一项拿得出手的运营、增长、项目管理或数据分析基本功。面试中也会按你最擅长的方向展开聊，没有做过投放或 GEO 直接说明即可，不会硬问。",
+      q: "没做过 GEO，只做过内容 / 增长 / 项目管理可以吗？",
+      a: "非常欢迎。我们更看重你的 AI 实战能力和一项扎实的运营、增长、项目管理或数据分析基本功，面试会围绕你擅长的方向展开。",
     },
     {
-      q: "提交之后谁来看我的记录？多久会有反馈？",
-      a: "系统会先去掉姓名和手机号做结构化整理与初评供参考，但最终判断和约面由招聘负责人亲自查看并决定。提交后 3 个工作日内会通过你预留的手机号与你联系，你在第 10 题后留下的提问也会亲自回复。",
+      q: "提交后谁来看？多久有反馈？",
+      a: "系统仅做脱敏整理与初评参考，最终由招聘负责人亲自查看并决定。提交后 3 个工作日内通过预留手机号联系你。",
     },
   ],
   footer_copy: "© JobAI · GEO 运营招聘",
@@ -438,10 +435,17 @@ export async function resolveJobBrief(
   fallbackBrief: Brief,
   job: JobRow | null,
   publicBaseUrl: string,
+  opts?: { interviewMode?: "open" | "resume_first" },
 ): Promise<Brief & { release_no?: string | null }> {
   const CANONICAL_HOST = "https://jobai.example.com";
+  const maybeAppendOpenResume = (doc: string) =>
+    opts?.interviewMode === "open" ? ensureOpenModeResumeProtocol(doc, publicBaseUrl) : doc;
+
   if (job && job.brief_markdown && job.brief_markdown.trim()) {
-    const document = job.brief_markdown.replaceAll(CANONICAL_HOST, publicBaseUrl);
+    const rawDoc = job.brief_markdown
+      .replaceAll(CANONICAL_HOST, publicBaseUrl)
+      .replaceAll("https://jobai.example.com", publicBaseUrl);
+    const document = maybeAppendOpenResume(rawDoc);
     const version = /^version:\s*(.+)$/m.exec(document)?.[1]?.trim() || job.brief_version || fallbackBrief.version;
     const body = document.replace(/^---[\s\S]*?\n---\s*/, "").trim();
     return { version, document, body, release_no: `job:${job.id}` };
@@ -449,22 +453,26 @@ export async function resolveJobBrief(
 
   const activeGeo = await resolveActiveBrief(db, fallbackBrief, publicBaseUrl).catch(() => fallbackBrief);
   if (!job || job.id === "geo-ops") {
-    return activeGeo;
+    const document = maybeAppendOpenResume(activeGeo.document);
+    const body = document.replace(/^---[\s\S]*?\n---\s*/, "").trim();
+    return { ...activeGeo, document, body };
   }
 
-  const adapted = adaptBriefFromTemplate(activeGeo.document, {
-    sourceSlug: "geo-ops",
-    sourceTitle: "GEO 运营",
-    sourcePrefix: "GEO",
-    sourceHost: "招聘负责人",
-    targetSlug: job.id,
-    targetTitle: job.title,
-    targetPrefix: job.code_prefix || "JOB",
-    targetHost: job.host_name || "招聘负责人",
-    targetHostTitle: job.host_title || "招聘团队负责人",
-    targetSummary: job.summary,
-    version: job.brief_version || activeGeo.version,
-  });
+  const adapted = maybeAppendOpenResume(
+    adaptBriefFromTemplate(activeGeo.document, {
+      sourceSlug: "geo-ops",
+      sourceTitle: "GEO 运营",
+      sourcePrefix: "GEO",
+      sourceHost: "招聘负责人",
+      targetSlug: job.id,
+      targetTitle: job.title,
+      targetPrefix: job.code_prefix || "JOB",
+      targetHost: job.host_name || "招聘负责人",
+      targetHostTitle: job.host_title || "JobAI 招聘团队负责人",
+      targetSummary: job.summary,
+      version: job.brief_version || activeGeo.version,
+    }),
+  );
   const version = /^version:\s*(.+)$/m.exec(adapted)?.[1]?.trim() || job.brief_version || activeGeo.version;
   const body = adapted.replace(/^---[\s\S]*?\n---\s*/, "").trim();
   return { version, document: adapted, body, release_no: `job-template:${job.id}` };

@@ -51,8 +51,15 @@ export function makeSubmission(code: string, overrides: Partial<Submission> = {}
 
 export function makeScoreOutput(scores: number[], bonus = { geo: false, seo: true, automation: true }): ScoreOutput {
   return {
-    dimensions: DIMENSION_KEYS.map((key, i) => ({ key, score: scores[i] ?? 3, evidence: ["原话"], reason: "理由" })),
+    dimensions: DIMENSION_KEYS.map((key, i) => ({
+      key,
+      score: scores[i] ?? 3,
+      evidence: ["原话"],
+      counter_evidence: [],
+      reason: "理由",
+    })),
     ops_track_confirmed: "content_growth",
+    domain_fit_tier: "T2",
     highlights: ["亮点"],
     concerns: ["疑点"],
     flags: [],

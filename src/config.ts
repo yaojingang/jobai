@@ -36,6 +36,7 @@ const EnvSchema = z.object({
   DEEPSEEK_EFFORT: z.enum(["low", "high", "max"]).default("high"),
   FEISHU_WEBHOOK_URL: optionalString,
   FEISHU_WEBHOOK_SECRET: optionalString,
+  DEFAULT_INTERVIEWER_OPEN_ID: optionalString,
   CLAIM_LIMIT_PER_DAY: z.coerce.number().int().positive().default(5),
   RETENTION_DAYS: z.coerce.number().int().positive().default(180),
   CODE_TTL_DAYS: z.coerce.number().int().positive().default(7),
