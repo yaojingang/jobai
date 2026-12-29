@@ -44,10 +44,13 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Check frontend JavaScript syntax
+      - name: Check frontend JavaScript & CLI syntax
         run: |
           node --check web/admin.js
           node --check web/candidate.js
+          node --check web/report.js
+          node --check web/result.js
+          node --check cli/jobai.mjs
 
       - name: Run unit & integration tests
         env:

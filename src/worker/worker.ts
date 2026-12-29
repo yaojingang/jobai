@@ -2,8 +2,10 @@ import type { Db } from "../db/pool.js";
 import type { Config } from "../config.js";
 import { buildCard, sendWebhook } from "../services/feishu.js";
 import { notifyScoreToBots, runDueDailyReports } from "../services/bot-runner.js";
+import { generateAndSaveCandidateReport } from "../services/candidate-report.js";
 import { analyzeSessionResume, updateSessionResumeRetryMeta } from "../services/resume-intake.js";
 import { createResumeParser } from "../services/resume-parser.js";
+import { executeSmsNotification, syncSmsReceipt } from "../services/sms-scheduler.js";
 import { claimTask, completeTask, enqueue, failTask } from "./queue.js";
 import { scoreSession, type Notifier, type ScoreDeps } from "./score-session.js";
 
@@ -82,6 +84,36 @@ export async function runOnce(deps: ScoreDeps): Promise<boolean> {
           await enqueue(deps.db, "score", { session_id: sessionId, silent_notify: true });
         }
       }
+    } else if (task.kind === "generate_candidate_report") {
+      const sessionId = Number(task.payload.session_id);
+      const force = Boolean(task.payload.force);
+      const stRes = await deps.db.query<{ status: string }>("SELECT status FROM sessions WHERE id = $1 LIMIT 1", [sessionId]);
+      const st = stRes.rows[0]?.status;
+      if (st === "submitted" || st === "scoring") {
+        // 仍在评分中：延后 60 秒重新生成，避免阻塞队列
+        if (task.attempts < task.max_attempts) {
+          await enqueue(deps.db, "generate_candidate_report", { session_id: sessionId, force }, { delaySeconds: 60, maxAttempts: 4 });
+        }
+      } else if (st === "scored") {
+        await generateAndSaveCandidateReport(deps.db, deps.config, sessionId, { force });
+      }
+    } else if (task.kind === "send_pass_sms") {
+      const notificationId = Number(task.payload.notification_id);
+      const canRetry = task.attempts < task.max_attempts;
+      const outcome = await executeSmsNotification(deps.db, deps.config, notificationId, { canRetry });
+      if (outcome.requeueDelaySeconds && outcome.requeueDelaySeconds > 0) {
+        await enqueue(
+          deps.db,
+          "send_pass_sms",
+          { notification_id: notificationId, session_id: task.payload.session_id },
+          { delaySeconds: outcome.requeueDelaySeconds, maxAttempts: 4 },
+        );
+      }
+    } else if (task.kind === "query_sms_receipt") {
+      const notificationId = Number(task.payload.notification_id);
+      await syncSmsReceipt(deps.db, deps.config, notificationId).catch((err) => {
+        deps.log?.("阿里云短信回执查询异常（已隔离）", { notificationId, error: String(err) });
+      });
     } else {
       throw new Error(`未知任务类型 ${task.kind}`);
     }

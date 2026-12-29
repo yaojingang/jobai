@@ -4,10 +4,29 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { z } from "zod";
+import { SmsReportConfigPatchSchema } from "../contracts/candidate-report.js";
 import type { Submission } from "../contracts/submission.js";
 import { WEB_DIR } from "../paths.js";
+import {
+  buildPassSmsContent,
+  decryptSmsSecret,
+  getSmsReportConfig,
+  getSmsReportConfigWithMeta,
+  maskPhone,
+  sendAliyunSms,
+  toPublicSmsReportConfig,
+  updateSmsReportConfig,
+} from "../services/aliyun-sms.js";
 import { shortPrompt } from "../services/brief.js";
+import { generateAndSaveCandidateReport, type StoredCandidateReport } from "../services/candidate-report.js";
 import { decrypt, encrypt, generateCode, generateDeviceCode, hashPassword, randomToken, sha256Hex, verifyPassword } from "../services/crypto.js";
+import {
+  cancelScheduledSmsForSession,
+  executeSmsNotification,
+  onCandidateStatusChanged,
+  syncSmsReceipt,
+  type SmsNotificationRow,
+} from "../services/sms-scheduler.js";
 import { generateJobWithAi } from "../services/job-ai.js";
 import { compareCandidatesPairwise } from "../services/pairwise-ranker.js";
 import { renderTemplateHtmlForJob } from "../services/job-page.js";
@@ -138,7 +157,7 @@ const UpdateSettingsBody = z.object({
   interview_mode: z.enum(["open", "resume_first"]),
 });
 
-const AiSceneEnum = z.enum(["scoring", "resume_parse", "job_generate"]);
+const AiSceneEnum = z.enum(["scoring", "resume_parse", "job_generate", "candidate_report"]);
 const ApiBaseUrlField = z
   .string()
   .trim()
@@ -676,6 +695,9 @@ export function adminApi(deps: AppDeps) {
   app.use("/bots", authGuard);
   app.use("/bots/*", authGuard);
   app.use("/settings", authGuard);
+  app.use("/settings/*", authGuard);
+  app.use("/sms-logs", authGuard);
+  app.use("/sms-logs/*", authGuard);
   app.use("/jobs", authGuard);
   app.use("/jobs/*", authGuard);
   app.use("/ai-tokens", authGuard, requireSuperAdmin());
@@ -1797,6 +1819,7 @@ export function adminApi(deps: AppDeps) {
     const track = c.req.query("track");
     const agent = c.req.query("agent")?.trim();
     const recommendation = c.req.query("recommendation")?.trim();
+    const coopOnly = c.req.query("coop") === "1" || c.req.query("coop") === "true";
     const sort = c.req.query("sort")?.trim() || "score_desc";
     const q = c.req.query("q")?.trim();
 
@@ -1862,6 +1885,12 @@ export function adminApi(deps: AppDeps) {
                    ELSE 0
               END AS works_count,
               (SELECT count(*) FROM candidate_attachments ca WHERE ca.session_id = s.id)::int AS attachment_count,
+              cr.share_token AS report_share_token,
+              cr.status AS report_status,
+              COALESCE(cr.view_count, 0)::int AS report_view_count,
+              COALESCE(cr.coop_interest, false) AS coop_interest,
+              COALESCE(cr.coop_tags, '{}'::text[]) AS coop_tags,
+              (SELECT sn.status FROM sms_notifications sn WHERE sn.session_id = s.id ORDER BY sn.id DESC LIMIT 1) AS sms_status,
               COALESCE(
                 (SELECT jsonb_agg(
                    jsonb_build_object('id', ca.id, 'filename', ca.filename, 'mime_type', ca.mime_type, 'size_bytes', ca.size_bytes, 'source', ca.source)
@@ -1875,6 +1904,7 @@ export function adminApi(deps: AppDeps) {
        LEFT JOIN submissions sub ON sub.session_id = s.id
        LEFT JOIN scores sc ON sc.session_id = s.id
        LEFT JOIN reviews r ON r.session_id = s.id
+       LEFT JOIN candidate_reports cr ON cr.session_id = s.id
        WHERE (sub.session_id IS NOT NULL OR s.source = 'resume_upload')
          AND ($5::text IS NULL OR s.job_id = $5)
          AND ($1::text IS NULL
@@ -1885,6 +1915,7 @@ export function adminApi(deps: AppDeps) {
          AND ($2::text IS NULL OR COALESCE(sc.llm_output->>'ops_track_confirmed', sub.raw->>'ops_track') = $2)
          AND ($3::text IS NULL OR (sub.session_id IS NOT NULL AND COALESCE(NULLIF(trim(sub.raw->'client'->>'product'), ''), NULLIF(trim(s.client_product), ''), '未知 Agent') = $3))
          AND ($4::text IS NULL OR ($4 = 'needs_review' AND sc.needs_review = true AND r.manual_review_cleared_at IS NULL) OR ($4 <> 'needs_review' AND sc.recommendation = $4))
+         AND ($7::boolean = false OR cr.coop_interest = true)
        ORDER BY ${orderBy}
        LIMIT 500`,
       [
@@ -1894,6 +1925,7 @@ export function adminApi(deps: AppDeps) {
         recommendation && recommendation !== "all" ? recommendation : null,
         jobFilter,
         rejectedStageFilter,
+        coopOnly,
       ],
     );
 
@@ -2314,7 +2346,7 @@ export function adminApi(deps: AppDeps) {
   app.get("/candidates/:id", async (c) => {
     const id = Number(c.req.param("id"));
     if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
-    const [candRes, attRes, timelineRes, benchRes, dimBenchRes, schedRes] = await Promise.all([
+    const [candRes, attRes, timelineRes, benchRes, dimBenchRes, schedRes, reportRes, smsRes] = await Promise.all([
       db.query(
         `SELECT s.id, s.code, s.job_id, COALESCE(j.title, s.job_id) AS job_title, s.name, s.education, s.school, s.work_years, s.age, s.source,
                 s.resume_parse_status, s.resume_parsed_data, s.resume_score, s.resume_analysis, s.resume_analyzed_at, s.claimed_at,
@@ -2393,6 +2425,12 @@ export function adminApi(deps: AppDeps) {
          ORDER BY isch.start_at DESC`,
         [id],
       ),
+      db
+        .query<StoredCandidateReport>("SELECT * FROM candidate_reports WHERE session_id = $1 LIMIT 1", [id])
+        .catch(() => ({ rows: [] as StoredCandidateReport[] })),
+      db
+        .query<SmsNotificationRow>("SELECT * FROM sms_notifications WHERE session_id = $1 ORDER BY id DESC LIMIT 10", [id])
+        .catch(() => ({ rows: [] as SmsNotificationRow[] })),
     ]);
 
     const row = candRes.rows[0];
@@ -2437,11 +2475,31 @@ export function adminApi(deps: AppDeps) {
       resume_analyzed_at: rest.resume_analyzed_at ?? null,
       phone: decryptedContact,
       contact: decryptedContact,
+      has_valid_phone: isValidCnPhone(decryptedContact),
       has_submission: Boolean(raw),
       submission,
       attachments: attRes.rows,
       timeline: timelineRes.rows,
       schedules: schedRes.rows,
+      candidate_report: reportRes.rows[0]
+        ? {
+            share_token: reportRes.rows[0].share_token,
+            report_url: `${config.publicBaseUrl}/r/${reportRes.rows[0].share_token}`,
+            status: reportRes.rows[0].status,
+            version: reportRes.rows[0].version,
+            model: reportRes.rows[0].model,
+            view_count: reportRes.rows[0].view_count,
+            first_viewed_at: reportRes.rows[0].first_viewed_at,
+            last_viewed_at: reportRes.rows[0].last_viewed_at,
+            coop_interest: reportRes.rows[0].coop_interest,
+            coop_tags: reportRes.rows[0].coop_tags,
+            coop_note: reportRes.rows[0].coop_note,
+            coop_submitted_at: reportRes.rows[0].coop_submitted_at,
+            feedback_rating: reportRes.rows[0].feedback_rating,
+            updated_at: reportRes.rows[0].updated_at,
+          }
+        : null,
+      sms_notifications: smsRes.rows,
       benchmark: {
         ...(benchRes.rows[0] ?? { count: 0, avg_total: null, avg_ai: null, avg_ops: null, avg_thinking: null }),
         dim_avgs,
@@ -2537,6 +2595,7 @@ export function adminApi(deps: AppDeps) {
 
     let nextStatusOut: FunnelStatus = current.current_status;
     let nextRejectedStageOut: RejectStage | null = current.current_rejected_stage;
+    let smsAutomationOut: Awaited<ReturnType<typeof onCandidateStatusChanged>> | null = null;
 
     if (parsed.data.status !== undefined || parsed.data.restore === true || parsed.data.notes !== undefined) {
       const isStatusChange = parsed.data.status !== undefined || parsed.data.restore === true;
@@ -2606,6 +2665,20 @@ export function adminApi(deps: AppDeps) {
           : {}),
         ...(parsed.data.notes !== undefined ? { notes: parsed.data.notes } : {}),
       });
+
+      if (isStatusChange && finalStatus !== current.current_status) {
+        smsAutomationOut = await onCandidateStatusChanged(db, config, {
+          sessionId: id,
+          previousStatus: current.current_status,
+          nextStatus: finalStatus,
+          rejectedStage: finalRejectedStage,
+          hasSubmission: current.has_submission,
+          actor: user.name,
+        }).catch((err) => {
+          console.error("[sms-scheduler] 状态联动触发异常", id, err);
+          return null;
+        });
+      }
     }
 
     let manualReviewOut: {
@@ -2641,7 +2714,13 @@ export function adminApi(deps: AppDeps) {
       });
     }
 
-    return c.json({ ok: true, status: nextStatusOut, rejected_stage: nextRejectedStageOut, ...manualReviewOut });
+    return c.json({
+      ok: true,
+      status: nextStatusOut,
+      rejected_stage: nextRejectedStageOut,
+      ...(smsAutomationOut ? { sms_automation: smsAutomationOut } : {}),
+      ...manualReviewOut,
+    });
   });
 
   app.delete("/candidates/:id", async (c) => {
@@ -3564,6 +3643,298 @@ export function adminApi(deps: AppDeps) {
     });
     await audit(actor, "code_release_rollback", `code:${releaseNo}`, { active_brief_release_no: releaseNo });
     return c.json({ ok: true, active_brief_release_no: releaseNo });
+  });
+
+  // ---------- 阿里云短信通道与个人 AI 面试报告管理 ----------
+
+  app.get("/settings/sms-report", async (c) => {
+    const [{ stored, updated_by, updated_at }, statsRes] = await Promise.all([
+      getSmsReportConfigWithMeta(db),
+      db
+        .query<{
+          reports_ready: number;
+          reports_viewed: number;
+          coop_count: number;
+          sms_scheduled: number;
+          sms_sent: number;
+          sms_delivered: number;
+          sms_failed: number;
+          sms_dry_run: number;
+          sms_skipped_no_phone: number;
+          today_count: number;
+        }>(
+          `SELECT
+             (SELECT count(*) FROM candidate_reports WHERE status = 'ready')::int AS reports_ready,
+             (SELECT count(*) FROM candidate_reports WHERE view_count > 0)::int AS reports_viewed,
+             (SELECT count(*) FROM candidate_reports WHERE coop_interest = true)::int AS coop_count,
+             (SELECT count(*) FROM sms_notifications WHERE status = 'scheduled')::int AS sms_scheduled,
+             (SELECT count(*) FROM sms_notifications WHERE status IN ('sent', 'delivered'))::int AS sms_sent,
+             (SELECT count(*) FROM sms_notifications WHERE status = 'delivered')::int AS sms_delivered,
+             (SELECT count(*) FROM sms_notifications WHERE status = 'failed')::int AS sms_failed,
+             (SELECT count(*) FROM sms_notifications WHERE status = 'dry_run')::int AS sms_dry_run,
+             (SELECT count(*) FROM sms_notifications WHERE status = 'skipped_no_phone')::int AS sms_skipped_no_phone,
+             (SELECT count(*) FROM sms_notifications
+               WHERE status IN ('scheduled', 'sending', 'sent', 'delivered', 'dry_run')
+                 AND (timezone('Asia/Shanghai', created_at))::date = (timezone('Asia/Shanghai', now()))::date)::int AS today_count`,
+        )
+        .catch(() => ({
+          rows: [
+            {
+              reports_ready: 0,
+              reports_viewed: 0,
+              coop_count: 0,
+              sms_scheduled: 0,
+              sms_sent: 0,
+              sms_delivered: 0,
+              sms_failed: 0,
+              sms_dry_run: 0,
+              sms_skipped_no_phone: 0,
+              today_count: 0,
+            },
+          ],
+        })),
+    ]);
+
+    return c.json({
+      config: toPublicSmsReportConfig(stored, { updated_by, updated_at }),
+      can_edit: c.get("user").role === "super_admin",
+      public_base_url: config.publicBaseUrl,
+      stats: statsRes.rows[0],
+    });
+  });
+
+  app.put("/settings/sms-report", requireSuperAdmin(), async (c) => {
+    const parsed = SmsReportConfigPatchSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "短信与报告配置参数不正确");
+    }
+    const actor = c.get("user").name;
+    const updated = await updateSmsReportConfig(db, config, parsed.data, actor);
+    await audit(actor, "sms_report_config_update", "system:sms_report_config", {
+      enabled: updated.enabled,
+      dry_run: updated.dry_run,
+      template_mode: updated.template_mode,
+      delay_minutes: updated.delay_minutes,
+      quiet_hours_enabled: updated.quiet_hours_enabled,
+      daily_limit: updated.daily_limit,
+      trigger_stages: updated.trigger_stages,
+    });
+    return c.json({ ok: true, config: updated });
+  });
+
+  const TestSmsBody = z.object({
+    phone: z.string().trim().min(1, "请填写测试手机号"),
+    name: z.string().trim().max(20).optional().default("林晓"),
+    job_title: z.string().trim().max(30).optional().default("GEO运营"),
+    // 允许测试尚未点击保存的临时参数（留空则回落数据库已保存凭据）
+    access_key_id: z.string().trim().max(128).optional(),
+    access_key_secret: z.string().trim().max(256).optional(),
+    sign_name: z.string().trim().max(32).optional(),
+    template_code: z.string().trim().max(64).optional(),
+    template_mode: z.enum(["link", "nolink"]).optional(),
+    endpoint: z.string().trim().max(128).optional(),
+    report_domain: z.string().trim().max(128).optional(),
+  });
+
+  app.post("/settings/sms-report/test", requireSuperAdmin(), async (c) => {
+    const parsed = TestSmsBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "请填写正确的测试手机号");
+    }
+    const normPhone = normalizePhone(parsed.data.phone);
+    if (!isValidCnPhone(normPhone)) {
+      return apiError(c, 422, "VALIDATION_FAILED", "请输入有效的 11 位中国大陆手机号");
+    }
+    const stored = await getSmsReportConfig(db);
+    const akId = parsed.data.access_key_id?.trim() || stored.access_key_id;
+    const akSecret = parsed.data.access_key_secret?.trim() || decryptSmsSecret(stored, config);
+    const signName = parsed.data.sign_name?.trim() || stored.sign_name;
+    const templateCode = parsed.data.template_code?.trim() || stored.template_code;
+    const templateMode = parsed.data.template_mode || stored.template_mode;
+    const endpoint = parsed.data.endpoint?.trim() || stored.endpoint;
+    const reportDomain = parsed.data.report_domain?.trim() || stored.report_domain;
+
+    const built = buildPassSmsContent({
+      name: parsed.data.name,
+      jobTitle: parsed.data.job_title,
+      shareToken: "demo8k2m9a",
+      templateMode,
+      signName,
+      reportDomain,
+      publicBaseUrl: config.publicBaseUrl,
+    });
+
+    if (!akId || !akSecret || !signName || !templateCode) {
+      return apiError(
+        c,
+        422,
+        "VALIDATION_FAILED",
+        "请先填写完整的阿里云 AccessKey ID、AccessKey Secret、短信签名与模板代码后再发送测试短信",
+      );
+    }
+
+    try {
+      const result = await sendAliyunSms(
+        {
+          accessKeyId: akId,
+          accessKeySecret: akSecret,
+          endpoint,
+          phoneNumber: normPhone,
+          signName,
+          templateCode,
+          templateParam: built.templateParams,
+          outId: `hire-test-${Date.now()}`,
+        },
+        deps.fetchFn,
+      );
+      await audit(c.get("user").name, "sms_test_send", `phone:${maskPhone(normPhone)}`, {
+        ok: result.ok,
+        code: result.code,
+        biz_id: result.bizId,
+        request_id: result.requestId,
+      });
+      return c.json({
+        ok: result.ok,
+        code: result.code,
+        message: result.message,
+        biz_id: result.bizId,
+        request_id: result.requestId,
+        rendered_preview: built.renderedPreview,
+        char_count: built.charCount,
+        segment_count: built.segmentCount,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return apiError(c, 502, "INTERNAL_ERROR", `调用阿里云短信接口失败：${msg}`);
+    }
+  });
+
+  app.get("/sms-logs", async (c) => {
+    const limit = Math.min(200, Math.max(1, Number(c.req.query("limit") || 60) || 60));
+    const status = c.req.query("status")?.trim() || null;
+    const { rows } = await db.query(
+      `SELECT n.*,
+              s.name AS candidate_name,
+              s.code AS candidate_code,
+              s.job_id,
+              COALESCE(j.title, s.job_id) AS job_title,
+              cr.share_token AS report_share_token,
+              COALESCE(cr.view_count, 0)::int AS report_view_count,
+              COALESCE(cr.coop_interest, false) AS coop_interest,
+              COALESCE(cr.coop_tags, '{}'::text[]) AS coop_tags
+       FROM sms_notifications n
+       JOIN sessions s ON s.id = n.session_id
+       LEFT JOIN jobs j ON j.id = s.job_id
+       LEFT JOIN candidate_reports cr ON cr.session_id = n.session_id
+       WHERE ($1::text IS NULL OR $1 = 'all' OR n.status = $1)
+       ORDER BY n.id DESC
+       LIMIT $2`,
+      [status, limit],
+    );
+    return c.json({ items: rows });
+  });
+
+  app.post("/sms-logs/:nid/sync-receipt", async (c) => {
+    const nid = Number(c.req.param("nid"));
+    if (!Number.isInteger(nid)) return apiError(c, 404, "NOT_FOUND", "短信记录不存在");
+    const res = await syncSmsReceipt(db, config, nid, { fetchFn: deps.fetchFn });
+    return c.json(res);
+  });
+
+  app.post("/candidates/:id/report/generate", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+    const rawBody = (await c.req.json().catch(() => ({}))) as { force?: boolean };
+    const report = await generateAndSaveCandidateReport(db, config, id, {
+      force: Boolean(rawBody?.force),
+      fetchFn: deps.fetchFn,
+    });
+    if (!report) {
+      return apiError(c, 422, "VALIDATION_FAILED", "该候选人尚未完成 AI 初面评分，暂无法生成个人成长报告");
+    }
+    await audit(c.get("user").name, "candidate_report_generate", `session:${id}`, {
+      share_token: report.share_token,
+      version: report.version,
+      model: report.model,
+    });
+    return c.json({
+      ok: true,
+      report: {
+        share_token: report.share_token,
+        report_url: `${config.publicBaseUrl}/r/${report.share_token}`,
+        status: report.status,
+        version: report.version,
+        model: report.model,
+        view_count: report.view_count,
+        coop_interest: report.coop_interest,
+        coop_tags: report.coop_tags,
+        updated_at: report.updated_at,
+      },
+    });
+  });
+
+  app.post("/candidates/:id/sms/send-now", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+    const actor = c.get("user").name;
+
+    // 优先执行已存在的 scheduled 记录；否则新建一条立即发送记录
+    const schedRes = await db.query<{ id: number }>(
+      "SELECT id FROM sms_notifications WHERE session_id = $1 AND status = 'scheduled' ORDER BY id DESC LIMIT 1",
+      [id],
+    );
+    let notificationId = schedRes.rows[0]?.id ? Number(schedRes.rows[0].id) : null;
+
+    if (!notificationId) {
+      const cfg = await getSmsReportConfig(db);
+      const sess = await db.query<{ contact_enc: string; rejected_stage: string | null }>(
+        `SELECT s.contact_enc, r.rejected_stage
+         FROM sessions s
+         LEFT JOIN reviews r ON r.session_id = s.id
+         WHERE s.id = $1 LIMIT 1`,
+        [id],
+      );
+      if (!sess.rows[0]) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+      const plainPhone = normalizePhone(tryDecrypt(sess.rows[0].contact_enc));
+      if (!isValidCnPhone(plainPhone)) {
+        return apiError(c, 422, "VALIDATION_FAILED", "该候选人尚未识别到有效 11 位手机号，无法发送短信（可复制报告短链手动发送）");
+      }
+      try {
+        const ins = await db.query<{ id: number }>(
+          `INSERT INTO sms_notifications
+             (session_id, trigger_stage, phone_mask, status, template_mode, template_code, scheduled_at, triggered_by)
+           VALUES ($1, $2, $3, 'scheduled', $4, $5, now(), $6)
+           RETURNING id`,
+          [id, sess.rows[0].rejected_stage || "agent_done", maskPhone(plainPhone), cfg.template_mode, cfg.template_code, actor],
+        );
+        notificationId = Number(ins.rows[0]!.id);
+      } catch (err) {
+        if ((err as { code?: string }).code === "23505") {
+          return apiError(c, 409, "CONFLICT", "该候选人已有待发或发送中的短信任务，请稍候刷新查看结果");
+        }
+        throw err;
+      }
+    }
+
+    const result = await executeSmsNotification(db, config, notificationId, {
+      manualTrigger: true,
+      fetchFn: deps.fetchFn,
+    });
+    await audit(actor, "sms_send_now", `session:${id}`, {
+      notification_id: notificationId,
+      status: result.status,
+      message: result.message,
+    });
+    return c.json({ ok: result.status === "sent" || result.status === "delivered" || result.status === "dry_run", notification_id: notificationId, ...result });
+  });
+
+  app.post("/candidates/:id/sms/cancel", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id)) return apiError(c, 404, "NOT_FOUND", "候选人不存在");
+    const actor = c.get("user").name;
+    const count = await cancelScheduledSmsForSession(db, id, `由 ${actor} 在后台手动取消发送`);
+    await audit(actor, "sms_cancel", `session:${id}`, { cancelled_count: count });
+    return c.json({ ok: true, cancelled_count: count });
   });
 
   // ---------- 审计日志查询 ----------

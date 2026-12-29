@@ -14,6 +14,7 @@ import { DeepSeekScorer } from "./llm/deepseek.js";
 import { ClaudeScorer, MockScorer, type Scorer } from "./llm/scorer.js";
 import { RouterScorer } from "./services/ai-router.js";
 import { loadBrief } from "./services/brief.js";
+import { backfillMissingPhoneHashes } from "./services/candidate-report.js";
 import { backfillMissingAgesFromAttachments } from "./services/resume-intake.js";
 import { createResumeParser } from "./services/resume-parser.js";
 import { startWorker, webhookNotifier } from "./worker/worker.js";
@@ -25,6 +26,11 @@ if (ran.length) console.log("[db] 已执行迁移", ran.join(", "));
 void backfillMissingAgesFromAttachments(db)
   .then((res) => {
     if (res.updated > 0) console.log(`[resume] 已为 ${res.updated}/${res.scanned} 位历史候选人自动回填年龄`);
+  })
+  .catch(() => {});
+void backfillMissingPhoneHashes(db, config)
+  .then((res) => {
+    if (res.updated > 0) console.log(`[phone] 已为 ${res.updated}/${res.scanned} 位历史候选人自动回填 phone_hash`);
   })
   .catch(() => {});
 

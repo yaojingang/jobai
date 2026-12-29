@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>个人 AI 面试成长报告 · JobAI 招聘</title>
+<meta name="description" content="JobAI 候选人专属 AI 初面成长报告：三维能力概览、11 维能力轮廓、对话节奏与成长建议。">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#fbfbfd">
+<meta property="og:type" content="website">
+<meta property="og:title" content="我的个人 AI 面试成长报告 · JobAI">
+<meta property="og:description" content="基于 AI 初面真实对话生成的专属多维能力洞察与成长建议。">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f62fe'/%3E%3Cpath d='M16 7 7 11.5 16 16l9-4.5L16 7zm-9 9.5L16 21l9-4.5m-18 4L16 25l9-4.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/report.css">
+</head>
+<body class="rpt-body">
+
+<header class="rpt-nav">
+  <div class="rpt-nav-inner">
+    <a class="r-brand" id="navHomeLink" href="/geo-ops">
+      <span class="r-brand-mark" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+      </span>
+      <span>JobAI · 招聘</span>
+      <span class="r-brand-code" id="rptHeaderCode">AI REPORT</span>
+    </a>
+    <div class="r-nav-actions">
+      <a class="r-pill-btn" href="/result">进度查询</a>
+      <button class="r-pill-btn r-pill-btn-primary hide" type="button" id="btnSaveImage">保存报告卡</button>
+    </div>
+  </div>
+</header>
+
+<main class="rpt-container">
+  <!-- 加载骨架态 -->
+  <div id="rptLoading" class="rpt-state-card" aria-live="polite">
+    <span class="skel-pulse" style="height:26px;width:54%;margin:0 auto 14px"></span>
+    <span class="skel-pulse" style="height:16px;width:78%;margin:0 auto 10px"></span>
+    <span class="skel-pulse" style="height:140px;width:100%;margin-top:22px;border-radius:18px"></span>
+  </div>
+
+  <!-- 异常或不存在态 -->
+  <div id="rptError" class="rpt-state-card hide" role="alert">
+    <h2 id="rptErrorTitle">暂时无法打开这份报告</h2>
+    <p id="rptErrorDesc">报告链接可能已失效、尚未生成完成，或已超过数据保存期限。你也可以前往进度查询页凭姓名或手机号重新查找。</p>
+    <a class="lookup-submit" href="/result" style="display:inline-flex;width:auto">前往进度与报告查询 →</a>
+  </div>
+
+  <!-- 正式报告正文 -->
+  <article id="rptMain" class="hide">
+    <section class="rpt-hero">
+      <div class="hero-kicker-row">
+        <span class="status-badge-gentle tone-warm" id="rptStatusBadge">
+          <span class="status-dot"></span>
+          <span id="rptStatusText">AI 初面成长报告</span>
+        </span>
+        <span class="hero-date" id="rptDate"></span>
+      </div>
+
+      <h1 class="rpt-hero-title" id="rptTitle"></h1>
+
+      <div class="letter-card">
+        <div class="letter-text" id="rptLetter"></div>
+        <div class="letter-foot">
+          <div class="founder-sig">
+            <div class="founder-ava" id="hostAvatar">姚</div>
+            <div class="founder-meta">
+              <strong id="hostName">招聘负责人</strong>
+              <span id="hostTitle">JobAI 招聘团队</span>
+            </div>
+          </div>
+          <div class="archetype-pill" id="rptArchetype"></div>
+        </div>
+      </div>
+
+      <div class="meta-strip" id="rptMetaStrip"></div>
+    </section>
+
+    <section class="r-section">
+      <div class="r-sec-head">
+        <div>
+          <div class="r-kicker">CORE DIMENSIONS</div>
+          <h2 class="r-sec-title">三维能力概览</h2>
+          <div class="r-sec-sub">基于你初面原话与真实案例提炼的个人能力能量分布</div>
+        </div>
+      </div>
+      <div class="ring-grid" id="ringGrid"></div>
+    </section>
+
+    <section class="r-section" id="radarSection">
+      <div class="r-sec-head">
+        <div>
+          <div class="r-kicker">CAPABILITY PROFILE</div>
+          <h2 class="r-sec-title">核心能力轮廓图谱</h2>
+          <div class="r-sec-sub">点击任意节点或切换模块，查看你在该维度的温和解读</div>
+        </div>
+        <div class="radar-filter-row" id="radarFilters">
+          <button class="seg-chip is-on" type="button" data-rf="all">全部维度</button>
+          <button class="seg-chip" type="button" data-rf="ai">AI 实战</button>
+          <button class="seg-chip" type="button" data-rf="ops">业务专业</button>
+          <button class="seg-chip" type="button" data-rf="thinking">认知表达</button>
+        </div>
+      </div>
+
+      <div class="apple-card">
+        <div class="radar-stage">
+          <svg class="radar-svg" id="radarSvg" viewBox="0 0 430 340" role="img" aria-label="能力轮廓雷达图"></svg>
+          <div class="radar-legend" id="radarLegend"></div>
+          <div class="radar-inspector" id="radarInspector"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="r-section">
+      <div class="r-sec-head">
+        <div>
+          <div class="r-kicker">DETAILED BREAKDOWN</div>
+          <h2 class="r-sec-title">分模块能力明细</h2>
+          <div class="r-sec-sub">按模块展开浏览，保留正向表现关键词与温和建议</div>
+        </div>
+      </div>
+      <div class="dim-group-list" id="dimGroupList"></div>
+    </section>
+
+    <section class="r-section" id="pacingSection">
+      <div class="r-sec-head">
+        <div>
+          <div class="r-kicker">INTERVIEW RHYTHM</div>
+          <h2 class="r-sec-title">对话节奏与思考投入</h2>
+          <div class="r-sec-sub">你在每一道题上的思考驻留与表达方式分布</div>
+        </div>
+      </div>
+      <div class="apple-card">
+        <svg class="pacing-svg" id="pacingSvg" viewBox="0 0 440 128" role="img" aria-label="答题节奏分布图"></svg>
+        <div class="radar-legend" style="margin-top:8px" id="pacingLegend">
+          <span><i class="leg-dot" style="background:#0f62fe"></i>文字深度作答</span>
+          <span><i class="leg-dot" style="background:#0e9f6e"></i>语音自然表达</span>
+        </div>
+        <div class="pacing-insight" id="pacingInsight"></div>
+      </div>
+    </section>
+
+    <section class="r-section">
+      <div class="r-sec-head">
+        <div>
+          <div class="r-kicker">YOUR HIGHLIGHTS</div>
+          <h2 class="r-sec-title">对话中令我们印象深刻的亮点</h2>
+        </div>
+      </div>
+      <div class="bento-grid" id="highlightsGrid"></div>
+    </section>
+
+    <section class="r-section">
+      <div class="r-sec-head">
+        <div>
+          <div class="r-kicker">GROWTH COMPASS</div>
+          <h2 class="r-sec-title">给下一步进阶的温和建议</h2>
+          <div class="r-sec-sub">聚焦可落地的放大杠杆，愿这份复盘助你在下一段旅程走得更稳</div>
+        </div>
+      </div>
+      <div class="growth-list" id="growthList"></div>
+    </section>
+
+    <section class="coop-card" id="coopCard">
+      <div class="coop-kicker">KEEP IN TOUCH · FUTURE COLLABORATION</div>
+      <h3 id="coopTitle">期待在未来的某个项目里再次同行</h3>
+      <p id="coopDesc"></p>
+      <div class="coop-tags" id="coopTags">
+        <button type="button" class="coop-tag is-picked" data-coop="new_role">✓ 契合新岗位优先联系</button>
+        <button type="button" class="coop-tag" data-coop="project">GEO 内容 / 增长项目合作</button>
+        <button type="button" class="coop-tag" data-coop="workflow">AI 工作流共建交流</button>
+        <button type="button" class="coop-tag" data-coop="community">行业分享与线下交流</button>
+      </div>
+      <div class="coop-actions">
+        <button type="button" class="coop-btn" id="coopSubmitBtn">
+          <span id="coopSubmitLabel">留存我的未来合作意向</span>
+          <span aria-hidden="true">→</span>
+        </button>
+        <div class="coop-links">
+          <a href="/geo-ops">浏览招聘岗位 ↗</a>
+          <a href="/privacy" target="_blank" rel="noopener">隐私与数据说明 ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="nps-bar">
+      <span>这份个人 AI 面试报告对你有帮助吗？</span>
+      <div class="nps-btns" id="npsBtns">
+        <button type="button" class="nps-btn" data-nps="helpful">✨ 很有启发</button>
+        <button type="button" class="nps-btn" data-nps="warm">💙 体验很暖心</button>
+        <button type="button" class="nps-btn" data-nps="neutral">💡 还可以更细</button>
+      </div>
+    </div>
+
+    <footer class="rpt-footer">
+      <div>本报告由 JobAI 招聘 Agent 基于你的初面原话脱敏生成，仅限本人查看 · 完整联系方式已做隐私加密</div>
+      <div>© JobAI · 尊重每一位认真赴约的候选人</div>
+    </footer>
+  </article>
+</main>
+
+<!-- Canvas Apple 质感个人能力卡片预览弹窗 -->
+<div class="share-modal hide" id="shareCardModal" role="dialog" aria-modal="true" aria-label="保存个人 AI 能力卡片">
+  <div class="share-modal-card">
+    <div class="share-modal-head">
+      <strong>个人 AI 能力卡片（长按或下载保存）</strong>
+      <button type="button" class="r-pill-btn" id="closeShareModal">关闭</button>
+    </div>
+    <canvas class="share-canvas" id="shareCardCanvas" width="750" height="1060"></canvas>
+    <div class="share-modal-foot">
+      <button type="button" class="lookup-submit" id="downloadShareCardBtn" style="flex:1;height:40px;font-size:13.5px">下载 PNG 卡片</button>
+      <button type="button" class="r-pill-btn" style="height:40px;padding:0 14px" id="printReportBtn">打印完整页</button>
+    </div>
+  </div>
+</div>
+
+<div class="rpt-toast" id="rptToast" role="status" aria-live="polite"></div>
+
+<script src="/assets/report.js" defer></script>
+</body>
+</html>

@@ -130,6 +130,7 @@
         <a href="#how">怎么面试</a>
         <a href="#role">岗位说明</a>
         <a href="#faq">常见问题</a>
+        <a href="/result">查询进度与报告</a>
       </nav>
       <span class="cand-nav-sep" aria-hidden="true"></span>
       <a class="cand-nav-cta" id="navStartCta" href="#start">领取面试码</a>
@@ -144,6 +145,7 @@
       <a href="#how" data-mobile-nav-link>怎么面试</a>
       <a href="#role" data-mobile-nav-link>岗位说明</a>
       <a href="#faq" data-mobile-nav-link>常见问题</a>
+      <a href="/result" data-mobile-nav-link>查询面试进度与报告 ↗</a>
       <a href="/submit" data-mobile-nav-link>粘贴提交面试记录 ↗</a>
       <a href="/privacy" target="_blank" rel="noopener" data-mobile-nav-link>个人信息使用说明 ↗</a>
     </div>
@@ -434,6 +436,8 @@
               <div class="claim-aux-link">
                 <span>已完成对话但 AI 无法联网？</span>
                 <a href="/submit">前往粘贴提交 ↗</a>
+                <span aria-hidden="true" style="opacity:.45">·</span>
+                <a href="/result">查询录取进度与个人报告 ↗</a>
               </div>
             </div>
 
@@ -593,7 +597,10 @@
               <h3>已收到你的面试记录（<span id="submittedCode"></span>）</h3>
               <p id="submittedDesc">感谢参与，我会在 3 个工作日内亲自查看并联系你。——招聘负责人</p>
             </div>
-            <button class="c-btn c-btn-sm" id="newCodeAfterSubmitBtn" type="button">帮他人领取新面试码</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <a class="c-btn c-btn-primary c-btn-sm" id="submittedResultLink" href="/result">查看进度与个人报告 →</a>
+              <button class="c-btn c-btn-sm" id="newCodeAfterSubmitBtn" type="button">帮他人领取新面试码</button>
+            </div>
           </div>
 
           <noscript>
@@ -666,6 +673,7 @@
 <footer class="cand-footer">
   <div class="cand-container cand-footer-inner">
     <div class="cand-footer-links">
+      <a href="/result">查询面试进度与个人报告</a>
       <a href="/submit" id="footerPasteLink">AI 无法联网？粘贴提交记录</a>
       <a href="/privacy" target="_blank" rel="noopener">个人信息使用说明</a>
     </div>

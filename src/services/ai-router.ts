@@ -23,7 +23,7 @@ import { decrypt } from "./crypto.js";
 import type { FetchFn } from "./feishu.js";
 
 export type AiProvider = "deepseek" | "openai_compat" | "anthropic";
-export type AiScene = "scoring" | "resume_parse" | "job_generate";
+export type AiScene = "scoring" | "resume_parse" | "job_generate" | "candidate_report";
 export type AiLogScene = AiScene | "test";
 export type ReasoningEffort = "low" | "high" | "max";
 
@@ -505,7 +505,7 @@ export async function runJsonWithFailover(
   let rows: AiTokenRow[] = [];
   try {
     const res = await db.query<AiTokenRow>(
-      opts.scene === "job_generate"
+      opts.scene === "job_generate" || opts.scene === "candidate_report"
         ? `SELECT *
            FROM ai_tokens
            WHERE enabled = true

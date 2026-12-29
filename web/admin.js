@@ -208,6 +208,29 @@
     interview_schedule_delete: "取消面试日程",
     manual_review_confirm: "完成人工复核",
     manual_review_reopen: "恢复需人工复核",
+    sms_report_config_update: "更新阿里云短信与报告策略",
+    sms_test_send: "发送阿里云测试短信",
+    candidate_report_generate: "生成个人AI面试报告",
+    sms_send_now: "立即发送报告短信",
+    sms_cancel: "取消待发短信",
+  };
+  const SMS_STATUS_META = {
+    scheduled: { label: "缓冲待发", cls: "tag-blue" },
+    sending: { label: "发送中", cls: "tag-blue" },
+    sent: { label: "已受理待回执", cls: "tag-blue" },
+    delivered: { label: "回执已送达", cls: "tag-good" },
+    failed: { label: "发送失败", cls: "tag-red" },
+    cancelled: { label: "已撤销", cls: "tag-warn" },
+    skipped_no_phone: { label: "无手机号跳过", cls: "" },
+    skipped_not_scored: { label: "未评分跳过", cls: "" },
+    blocked_injection: { label: "注入风险待人工", cls: "tag-warn" },
+    dry_run: { label: "演练模拟(Dry Run)", cls: "tag-purple" },
+  };
+  const COOP_TAG_MAP = {
+    new_role: "新岗位联系",
+    project: "项目合作",
+    workflow: "AI共建",
+    community: "行业交流",
   };
   const ROLE_LABEL = { super_admin: "超级管理员", hr: "HR 岗位" };
   const SYNC_STATUS = {
@@ -471,6 +494,7 @@
     agent: "all",
     track: "all",
     recommendation: "all",
+    coopOnly: false,
     sort: "score_desc",
     q: "",
     trendDays: 14,
@@ -501,9 +525,15 @@
     cliSubTab: "web",
     highlightPairCode: "",
     settings: { interview_mode: "open", updated_by: null, updated_at: null, can_edit: false },
-    settingsSubTab: "jobs", // "jobs" | "mode"
+    settingsSubTab: "jobs", // "jobs" | "mode" | "sms"
     settingsDraftMode: "open",
     settingsSaving: false,
+    smsReport: null, // { config, stats, can_edit, public_base_url }
+    smsLogs: [],
+    smsLogsStatus: "all",
+    smsSaving: false,
+    smsTesting: false,
+    smsTestMsg: "",
     selectedJob: "all",
     jobs: [],
     jobsCanEdit: false,
@@ -693,6 +723,7 @@
     if (state.track !== "all") params.set("track", state.track);
     if (state.agent !== "all") params.set("agent", state.agent);
     if (state.recommendation !== "all") params.set("recommendation", state.recommendation);
+    if (state.coopOnly) params.set("coop", "1");
     if (state.sort) params.set("sort", state.sort);
     if (state.q.trim()) params.set("q", state.q.trim());
     return api("/candidates?" + params.toString());
@@ -842,6 +873,24 @@
     }
     state.loadedViews.settings = true;
     syncModeIndicators(state.settings.interview_mode);
+    if (state.settingsSubTab === "sms") {
+      await loadSmsReportSettings({ skipRender: true });
+    }
+    if (!opts.skipRender && state.view === "settings") renderSettingsView();
+  }
+
+  async function loadSmsReportSettings(opts = {}) {
+    try {
+      const [cfgRes, logsRes] = await Promise.all([
+        api("/settings/sms-report"),
+        api(`/sms-logs?limit=60&status=${encodeURIComponent(state.smsLogsStatus || "all")}`),
+      ]);
+      state.smsReport = cfgRes;
+      state.smsLogs = logsRes.items || [];
+    } catch {
+      state.smsReport = null;
+      state.smsLogs = [];
+    }
     if (!opts.skipRender && state.view === "settings") renderSettingsView();
   }
 
@@ -2964,6 +3013,7 @@
       state.agent !== "all" ||
       state.track !== "all" ||
       state.recommendation !== "all" ||
+      state.coopOnly ||
       Boolean(state.q.trim())
     );
   }
@@ -3365,6 +3415,11 @@
                       : c.needs_review || warn
                         ? `<span class="tag tag-warn" title="${esc((c.flags || []).map((f) => FLAG[f] || f).join("、"))}">复核</span>`
                         : ""
+                  }
+                  ${
+                    c.coop_interest
+                      ? `<span class="tag tag-purple" title="${esc((c.coop_tags || []).map((t) => COOP_TAG_MAP[t] || t).join(" · ") || "候选人主动留存了未来合作意向")}">合作意向</span>`
+                      : ""
                   }
                 </div>
                 <div class="who-sub" title="${esc(c.code || "#" + c.id)}${c.job_title ? ` · ${esc(c.job_title)}` : ""}">${esc(c.code || "#" + c.id)}${state.jobs.length > 1 && c.job_title ? ` · <span style="color:var(--color-brand)">${esc(c.job_title)}</span>` : ""}</div>
@@ -4211,7 +4266,14 @@
             nextStatus === "rejected"
               ? REJECT_STAGE[res?.rejected_stage] || "暂不推进"
               : STATUS[res?.status || nextStatus] || nextStatus;
-          showToast(nextStatus === "rejected" ? `已标记「${toastLabel}」` : `已推进至「${toastLabel}」`);
+          let smsHint = "";
+          if (nextStatus === "rejected" && res?.sms_automation) {
+            const act = res.sms_automation.smsAction;
+            if (act === "scheduled") smsHint = " · 已生成个人报告并排入延迟短信";
+            else if (act === "skipped_no_phone") smsHint = " · 未识别手机号，已生成报告供自助查询";
+            else if (act === "blocked_injection") smsHint = " · 命中风控标记，已转人工确认发信";
+          }
+          showToast(nextStatus === "rejected" ? `已标记「${toastLabel}」${smsHint}` : `已推进至「${toastLabel}」`);
           await refreshAll(true);
         } catch (err) {
           showToast(err.message);
@@ -5065,6 +5127,7 @@
             </div>
             <div class="faint">简历附件 ${attachments.length} 份 · 作品链接 ${works.length} 个 · 面试日程 ${schedules.length} 场</div>
           </div>
+          ${buildCandidateReportSmsCardHtml(c)}
         </div>
       </section>
 
@@ -5650,7 +5713,150 @@
     };
     if (noteInput) noteInput.onblur = saveNote;
     if ($("saveNoteBtn")) $("saveNoteBtn").onclick = saveNote;
+    bindCandidateReportSmsActions(c);
     requestAnimationFrame(() => syncDetailStickyNav());
+  }
+
+  function buildCandidateReportSmsCardHtml(c) {
+    const hasSub = c.has_submission !== undefined ? Boolean(c.has_submission) : Boolean(c.submission);
+    const scored = c.total != null;
+    if (!hasSub) return "";
+
+    const rep = c.candidate_report || null;
+    const smsList = Array.isArray(c.sms_notifications) ? c.sms_notifications : [];
+    const latestSms = smsList[0] || null;
+    const smsMeta = latestSms ? SMS_STATUS_META[latestSms.status] || { label: latestSms.status, cls: "" } : null;
+    const isScheduled = latestSms?.status === "scheduled";
+    const hasPhone = Boolean(c.has_valid_phone);
+
+    let subLine = "";
+    if (!scored) {
+      subLine = "等待 AI 初面评分完成后，系统将自动支持生成候选人专属成长报告与延迟短信通知。";
+    } else if (isScheduled) {
+      subLine = `已排入延迟发送队列：计划于 <strong>${esc(fmtFull(latestSms.scheduled_at))}</strong> 发送委婉短信至 <code>${esc(latestSms.phone_mask || "已登记手机")}</code>（若在此之前恢复招聘阶段，系统将自动撤销）。`;
+    } else if (latestSms?.status === "skipped_no_phone" || (!hasPhone && !latestSms)) {
+      subLine = rep
+        ? `未识别到有效 11 位手机号（免发短信）。专属报告已就绪，候选人可在 <code>/result</code> 凭姓名自助查询，或点击右侧复制短链手发微信。`
+        : `未识别到有效 11 位手机号；可点击「生成报告」生成专属短链后手发，或由候选人凭姓名自助查询。`;
+    } else if (latestSms) {
+      const detailText = latestSms.receipt_err_code
+        ? `运营商回执：${latestSms.receipt_err_code}`
+        : latestSms.cancel_reason || latestSms.provider_message || "";
+      subLine = `最近短信记录：${esc(smsMeta?.label || latestSms.status)}${latestSms.phone_mask ? `（${esc(latestSms.phone_mask)}）` : ""}${latestSms.sent_at ? ` · ${esc(fmtFull(latestSms.sent_at))}` : ""}${detailText ? ` · ${esc(detailText)}` : ""}`;
+    } else if (rep) {
+      subLine = `专属报告已生成（v${rep.version || 1} · 已阅读 ${rep.view_count || 0} 次）；短链：<code>${esc(rep.report_url)}</code>`;
+    } else {
+      subLine = `已完成 AI 初面评分。标记「Agent面Pass」后系统将自动生成温暖版成长报告并在缓冲期后发短信，也可在此手动提前生成预览。`;
+    }
+
+    const coopBadges =
+      rep?.coop_interest
+        ? `<span class="tag tag-purple">🤝 已留存合作意向${rep.coop_tags?.length ? `：${esc(rep.coop_tags.map((t) => COOP_TAG_MAP[t] || t).join(" / "))}` : ""}</span>`
+        : "";
+    const viewBadge = rep ? `<span class="tag ${rep.view_count > 0 ? "tag-good" : ""}">阅读 ${rep.view_count || 0} 次</span>` : "";
+
+    return `
+      <div class="cand-report-sms-card ${isScheduled ? "" : "is-neutral"}">
+        <div class="cand-report-sms-top">
+          <div class="cand-report-sms-title">
+            <span>个人 AI 面试成长报告 &amp; 短信通知</span>
+            ${rep ? `<span class="tag tag-good">报告已就绪</span>` : `<span class="tag">待生成</span>`}
+            ${smsMeta ? `<span class="tag ${smsMeta.cls}">${esc(smsMeta.label)}</span>` : ""}
+            ${viewBadge}
+            ${coopBadges}
+          </div>
+          <div class="cand-report-sms-actions">
+            ${
+              scored
+                ? `<button type="button" class="btn btn-sm" id="btnGenCandReport">${rep ? "刷新报告" : "生成个人报告"}</button>`
+                : ""
+            }
+            ${
+              rep?.report_url
+                ? `<a class="btn btn-sm btn-soft" href="${esc(rep.report_url)}" target="_blank" rel="noopener">预览候选人报告 ↗</a>
+                   <button type="button" class="btn btn-sm" id="btnCopyCandReportUrl">复制短链</button>`
+                : ""
+            }
+            ${
+              scored && hasPhone
+                ? `<button type="button" class="btn btn-sm btn-primary" id="btnSendCandSmsNow">${isScheduled ? "立即发送短信" : "手动发送短信"}</button>`
+                : ""
+            }
+            ${
+              isScheduled
+                ? `<button type="button" class="btn btn-sm btn-danger" id="btnCancelCandSms">取消待发</button>`
+                : ""
+            }
+          </div>
+        </div>
+        <div class="cand-report-sms-meta">${subLine}</div>
+      </div>`;
+  }
+
+  function bindCandidateReportSmsActions(c) {
+    const genBtn = $("btnGenCandReport");
+    if (genBtn) {
+      genBtn.onclick = async () => {
+        genBtn.disabled = true;
+        genBtn.textContent = "生成中…";
+        try {
+          await api(`/candidates/${c.id}/report/generate`, {
+            method: "POST",
+            body: JSON.stringify({ force: Boolean(c.candidate_report) }),
+          });
+          showToast("个人 AI 面试成长报告已生成");
+          await loadDetail(c.id);
+        } catch (err) {
+          showToast(err.message || "生成失败");
+          genBtn.disabled = false;
+          genBtn.textContent = c.candidate_report ? "刷新报告" : "生成个人报告";
+        }
+      };
+    }
+
+    const copyBtn = $("btnCopyCandReportUrl");
+    if (copyBtn && c.candidate_report?.report_url) {
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(c.candidate_report.report_url);
+          showToast("已复制报告专属短链，可直接发送给候选人");
+        } catch {
+          showToast(c.candidate_report.report_url);
+        }
+      };
+    }
+
+    const sendBtn = $("btnSendCandSmsNow");
+    if (sendBtn) {
+      sendBtn.onclick = async () => {
+        if (!confirm(`确定立即向「${c.name}」发送个人面试报告通知短信吗？（演练模式下仅模拟记录不真实扣费）`)) return;
+        sendBtn.disabled = true;
+        sendBtn.textContent = "发送中…";
+        try {
+          const res = await api(`/candidates/${c.id}/sms/send-now`, { method: "POST" });
+          showToast(res.message || "已触发短信发送");
+          await loadDetail(c.id);
+        } catch (err) {
+          showToast(err.message || "发送失败");
+          sendBtn.disabled = false;
+        }
+      };
+    }
+
+    const cancelBtn = $("btnCancelCandSms");
+    if (cancelBtn) {
+      cancelBtn.onclick = async () => {
+        cancelBtn.disabled = true;
+        try {
+          await api(`/candidates/${c.id}/sms/cancel`, { method: "POST" });
+          showToast("已撤销本次待发短信（个人报告仍保留）");
+          await loadDetail(c.id);
+        } catch (err) {
+          showToast(err.message || "取消失败");
+          cancelBtn.disabled = false;
+        }
+      };
+    }
   }
 
   // ==================== 候选人居中宽屏预览弹窗 ====================
@@ -6903,6 +7109,391 @@
     `;
   }
 
+  function buildSmsPreviewText(signName, mode, domain) {
+    const sign = (signName || "JobAI").trim().replace(/^【|】$/g, "");
+    const host = (domain || location.host || "jobai.example.com").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+    if (mode === "nolink") {
+      return `【${sign}】林晓您好，感谢参与GEO运营AI初面。本次暂未推进，您的个人能力报告已生成，在招聘页输姓名或手机号即可查看，期待未来合作！`;
+    }
+    return `【${sign}】林晓您好，感谢参与GEO运营AI初面。本次暂未推进，个人报告：${host}/r/8k2m9a 期待未来合作！`;
+  }
+
+  function renderSmsSettingsPanelHtml() {
+    const wrap = state.smsReport;
+    if (!wrap || !wrap.config) {
+      return `<section class="ph-panel"><div class="ph-panel-body"><div class="empty-state">正在加载阿里云短信与候选人报告配置…</div></div></section>`;
+    }
+    const cfg = wrap.config;
+    const st = wrap.stats || {};
+    const canEdit = Boolean(wrap.can_edit || isSuperAdmin());
+    const dis = canEdit ? "" : " disabled";
+    const defaultDomain = (cfg.report_domain || (wrap.public_base_url || location.origin).replace(/^https?:\/\//i, "")).replace(/\/+$/, "");
+    const previewText = buildSmsPreviewText(cfg.sign_name, cfg.template_mode, defaultDomain);
+    const previewPieces = previewText.length <= 70 ? 1 : Math.ceil(previewText.length / 67);
+    const openRate = st.reports_ready > 0 ? Math.round(((st.reports_viewed || 0) / st.reports_ready) * 100) : 0;
+    const stages = Array.isArray(cfg.trigger_stages) ? cfg.trigger_stages : ["agent_done"];
+
+    const modeBadge = !cfg.enabled
+      ? `<span class="tag">自动发信未开启</span>`
+      : cfg.dry_run
+        ? `<span class="tag tag-purple">演练模式（Dry Run）</span>`
+        : `<span class="tag tag-good">正式发送已启用</span>`;
+
+    const logsRowsHtml = (state.smsLogs || []).length
+      ? state.smsLogs
+          .map((row) => {
+            const sm = SMS_STATUS_META[row.status] || { label: row.status, cls: "" };
+            const canSync = (row.status === "sent" || row.status === "delivered") && row.provider_biz_id;
+            const receiptText = row.receipt_err_code
+              ? `${row.receipt_err_code}${row.provider_biz_id ? ` · ${row.provider_biz_id}` : ""}`
+              : row.provider_biz_id || row.provider_code || row.cancel_reason || "–";
+            return `<tr>
+              <td>
+                <strong><a href="/admin/candidates/${row.session_id}" data-sms-jump-cand="${row.session_id}">${esc(row.candidate_name)}</a></strong>
+                <div class="faint" style="font-size:11px">${esc(row.job_title)} · ${esc(row.candidate_code)}</div>
+              </td>
+              <td class="tabular">${row.phone_mask ? esc(row.phone_mask) : `<span class="faint">未识别手机号</span>`}</td>
+              <td><span class="tag ${sm.cls}">${esc(sm.label)}</span></td>
+              <td class="tabular">${esc(fmtFull(row.sent_at || row.scheduled_at || row.created_at))}</td>
+              <td>
+                <span class="tag ${row.report_view_count > 0 ? "tag-good" : ""}">阅读 ${row.report_view_count || 0}</span>
+                ${row.coop_interest ? `<span class="tag tag-purple">有合作意向</span>` : ""}
+              </td>
+              <td style="font-size:11.5px;color:var(--color-sub);max-width:200px;word-break:break-all">${esc(receiptText)}</td>
+              <td>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  ${
+                    row.report_share_token
+                      ? `<a class="btn btn-sm" href="/r/${esc(row.report_share_token)}" target="_blank" rel="noopener">看报告</a>`
+                      : ""
+                  }
+                  ${
+                    canSync
+                      ? `<button type="button" class="btn btn-sm btn-soft" data-sync-receipt="${row.id}">查回执</button>`
+                      : ""
+                  }
+                </div>
+              </td>
+            </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="7" style="text-align:center;color:var(--color-faint);padding:28px 12px">暂无短信发送流水记录</td></tr>`;
+
+    return `
+      <div class="sms-kpi-grid">
+        <div class="sms-kpi-card">
+          <span>累计生成个人报告</span>
+          <strong style="color:var(--color-brand)">${st.reports_ready || 0}</strong>
+          <small>已打开阅读 ${st.reports_viewed || 0} 份（打开率 ${openRate}%）</small>
+        </div>
+        <div class="sms-kpi-card">
+          <span>阿里云短信送达 / 已发</span>
+          <strong style="color:var(--color-success)">${st.sms_delivered || 0} / ${st.sms_sent || 0}</strong>
+          <small>待发 ${st.sms_scheduled || 0} · 演练 ${st.sms_dry_run || 0} · 无号跳过 ${st.sms_skipped_no_phone || 0}</small>
+        </div>
+        <div class="sms-kpi-card">
+          <span>今日自动发信额度</span>
+          <strong>${st.today_count || 0} / ${cfg.daily_limit || 200}</strong>
+          <small>超过每日上限自动熔断保护</small>
+        </div>
+        <div class="sms-kpi-card">
+          <span>留存未来合作意向</span>
+          <strong style="color:var(--color-purple)">${st.coop_count || 0}</strong>
+          <small>已在人才列表支持一键筛选合作意向</small>
+        </div>
+      </div>
+
+      <div class="sms-config-split">
+        <section class="ph-panel">
+          <div class="ph-panel-head">
+            <div class="ph-panel-title">
+              <h3>阿里云短信通道（Dysmsapi OpenAPI V3）</h3>
+              <p>AccessKey Secret 经 AES-256-GCM 加密存储；开发联调完成后填入阿里云凭据与过审模板即可启用</p>
+            </div>
+            ${modeBadge}
+          </div>
+          <div class="ph-panel-body">
+            <div class="form-grid-2">
+              <label class="form-field">
+                <span>AccessKey ID</span>
+                <input class="input" id="smsAkId" type="text" value="${esc(cfg.access_key_id || "")}" placeholder="阿里云 RAM 子账号 AccessKey ID"${dis}>
+              </label>
+              <label class="form-field">
+                <span>AccessKey Secret ${cfg.has_access_key_secret ? `<em class="tag tag-good" style="margin-left:4px">已加密保存</em>` : ""}</span>
+                <input class="input" id="smsAkSecret" type="password" value="" placeholder="${cfg.has_access_key_secret ? "留空表示保持已保存密钥不变" : "请输入 AccessKey Secret"}" autocomplete="new-password"${dis}>
+              </label>
+              <label class="form-field">
+                <span>短信签名（SignName）</span>
+                <input class="input" id="smsSignName" type="text" value="${esc(cfg.sign_name || "JobAI")}" placeholder="例如：JobAI"${dis}>
+              </label>
+              <label class="form-field">
+                <span>模板代码（TemplateCode）</span>
+                <input class="input" id="smsTplCode" type="text" value="${esc(cfg.template_code || "")}" placeholder="例如：SMS_47xxxxxxx"${dis}>
+              </label>
+              <label class="form-field">
+                <span>模板类型</span>
+                <select id="smsTplMode"${dis}>
+                  <option value="link"${cfg.template_mode !== "nolink" ? " selected" : ""}>模板 A：带固定域名短路径（/r/\${code}）</option>
+                  <option value="nolink"${cfg.template_mode === "nolink" ? " selected" : ""}>模板 B：纯文本零拦截引导查询版</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>报告访问域名（不含 https://）</span>
+                <input class="input" id="smsDomain" type="text" value="${esc(defaultDomain)}" placeholder="例如：jobai.example.com"${dis}>
+              </label>
+            </div>
+
+            <div class="form-field" style="margin-top:10px">
+              <span>实时短信文案与计费预览 <em class="tag ${previewPieces === 1 ? "tag-good" : "tag-warn"}" id="smsPreviewCountBadge" style="margin-left:6px">${previewText.length} 字 · ${previewPieces === 1 ? "单条计费" : `拆 ${previewPieces} 条`}</em></span>
+              <div class="sms-preview-box" id="smsLivePreview">${esc(previewText)}</div>
+            </div>
+
+            ${
+              canEdit
+                ? `<div class="sms-test-row">
+                     <input class="input" id="smsTestPhone" type="tel" style="width:190px" placeholder="输入管理员 11 位手机号">
+                     <button type="button" class="btn btn-soft" id="smsTestSendBtn"${state.smsTesting ? " disabled" : ""}>${state.smsTesting ? "测试发送中…" : "发送测试短信"}</button>
+                     <button type="button" class="btn btn-primary" id="smsSaveCfgBtn" style="margin-left:auto"${state.smsSaving ? " disabled" : ""}>${state.smsSaving ? "保存中…" : "保存配置"}</button>
+                   </div>`
+                : `<div class="faint" style="margin-top:12px">当前为只读视图，仅超级管理员可修改阿里云短信凭证与触发策略。</div>`
+            }
+            ${state.smsTestMsg ? `<div class="sms-test-result">${state.smsTestMsg}</div>` : ""}
+          </div>
+        </section>
+
+        <section class="ph-panel">
+          <div class="ph-panel-head">
+            <div class="ph-panel-title">
+              <h3>触发时机、防误触与报告隐私策略</h3>
+              <p>Pass 后缓冲期支持 HR 恢复阶段自动撤销；夜间静默保护雇主口碑</p>
+            </div>
+          </div>
+          <div class="ph-panel-body">
+            <div class="switch-group">
+              <label class="switch-row">
+                <span><strong>开启 Pass 后自动发短信</strong><small>总开关；关闭时仅自动生成个人报告，不发送短信</small></span>
+                <input type="checkbox" class="toggle-switch" id="smsEnabled"${cfg.enabled ? " checked" : ""}${dis}>
+              </label>
+              <label class="switch-row">
+                <span><strong>演练模式（Dry Run）</strong><small>开启后仅模拟记录发送流程与预览文案，不调用阿里云真实扣费</small></span>
+                <input type="checkbox" class="toggle-switch" id="smsDryRun"${cfg.dry_run ? " checked" : ""}${dis}>
+              </label>
+              <label class="switch-row">
+                <span><strong>夜间免打扰顺延（北京时间）</strong><small>21:00–09:00 触发的 Pass 短信自动顺延至次日 09:30 发送</small></span>
+                <input type="checkbox" class="toggle-switch" id="smsQuietEnabled"${cfg.quiet_hours_enabled ? " checked" : ""}${dis}>
+              </label>
+              <label class="switch-row">
+                <span><strong>报告展示三环能力成熟度百分比</strong><small>关闭时仅展示温和段位（如进阶实操 / 稳健成长），更柔和无数字焦虑</small></span>
+                <input type="checkbox" class="toggle-switch" id="smsShowPct"${cfg.show_percentage !== false ? " checked" : ""}${dis}>
+              </label>
+              <label class="switch-row">
+                <span><strong>姓名单框查询强制手机后 4 位核验</strong><small>默认关闭（仅重名时自动要求核验）；开启后所有仅输姓名查询均需核验</small></span>
+                <input type="checkbox" class="toggle-switch" id="smsRequireLast4"${cfg.lookup_require_last4_on_name ? " checked" : ""}${dis}>
+              </label>
+              <label class="switch-row">
+                <span><strong>「已Agent面（待筛）」提前开放报告</strong><small>默认关闭（仅 Pass / 推进 / 录用后可见报告）</small></span>
+                <input type="checkbox" class="toggle-switch" id="smsAllowAgentDone"${cfg.allow_report_on_agent_done ? " checked" : ""}${dis}>
+              </label>
+            </div>
+
+            <div class="form-grid-2" style="margin-top:12px">
+              <label class="form-field">
+                <span>Pass 后延迟发送缓冲</span>
+                <select id="smsDelayMin"${dis}>
+                  <option value="15"${Number(cfg.delay_minutes) === 15 ? " selected" : ""}>15 分钟</option>
+                  <option value="30"${Number(cfg.delay_minutes) === 30 ? " selected" : ""}>30 分钟</option>
+                  <option value="45"${Number(cfg.delay_minutes) === 45 ? " selected" : ""}>45 分钟（推荐）</option>
+                  <option value="60"${Number(cfg.delay_minutes) === 60 ? " selected" : ""}>60 分钟</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>每日自动发信上限（熔断）</span>
+                <input class="input" id="smsDailyLimit" type="number" min="1" max="10000" value="${Number(cfg.daily_limit || 200)}"${dis}>
+              </label>
+            </div>
+
+            <div class="form-field" style="margin-top:10px">
+              <span>允许自动发短信的 Pass 环节（推荐仅勾选「Agent面Pass」，避免打扰真人初试/复试沟通）</span>
+              <div class="sms-stage-checks">
+                <label class="sms-stage-check"><input type="checkbox" data-sms-stage="agent_done"${stages.includes("agent_done") ? " checked" : ""}${dis}><span>Agent面Pass（推荐）</span></label>
+                <label class="sms-stage-check"><input type="checkbox" data-sms-stage="first_pending"${stages.includes("first_pending") ? " checked" : ""}${dis}><span>初试前Pass</span></label>
+                <label class="sms-stage-check"><input type="checkbox" data-sms-stage="first_done"${stages.includes("first_done") ? " checked" : ""}${dis}><span>初试Pass</span></label>
+                <label class="sms-stage-check"><input type="checkbox" data-sms-stage="second_round"${stages.includes("second_round") ? " checked" : ""}${dis}><span>复试Pass</span></label>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="ph-panel">
+        <div class="ph-panel-head">
+          <div class="ph-panel-title">
+            <h3>短信调度流水与运营商送达回执</h3>
+            <p>支持查看缓冲状态、报告打开与合作意向转化，以及调用阿里云 QuerySendDetails 同步真实回执</p>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <select id="smsLogsStatusFilter">
+              <option value="all"${state.smsLogsStatus === "all" ? " selected" : ""}>全部状态</option>
+              <option value="scheduled"${state.smsLogsStatus === "scheduled" ? " selected" : ""}>缓冲待发</option>
+              <option value="delivered"${state.smsLogsStatus === "delivered" ? " selected" : ""}>回执已送达</option>
+              <option value="sent"${state.smsLogsStatus === "sent" ? " selected" : ""}>已受理待回执</option>
+              <option value="dry_run"${state.smsLogsStatus === "dry_run" ? " selected" : ""}>演练模拟</option>
+              <option value="skipped_no_phone"${state.smsLogsStatus === "skipped_no_phone" ? " selected" : ""}>无手机号跳过</option>
+              <option value="cancelled"${state.smsLogsStatus === "cancelled" ? " selected" : ""}>已撤销</option>
+              <option value="failed"${state.smsLogsStatus === "failed" ? " selected" : ""}>发送失败</option>
+            </select>
+            <button type="button" class="btn btn-sm" id="smsLogsRefreshBtn">刷新流水</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="sms-log-table">
+            <thead>
+              <tr>
+                <th>候选人 / 岗位</th>
+                <th>脱敏手机号</th>
+                <th>发送状态</th>
+                <th>计划 / 发送时间</th>
+                <th>报告阅读 / 合作意向</th>
+                <th>阿里云回执 / 说明</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>${logsRowsHtml}</tbody>
+          </table>
+        </div>
+      </section>
+    `;
+  }
+
+  function bindSmsSettingsEvents() {
+    const syncPreview = () => {
+      const text = buildSmsPreviewText($("smsSignName")?.value, $("smsTplMode")?.value, $("smsDomain")?.value);
+      const pieces = text.length <= 70 ? 1 : Math.ceil(text.length / 67);
+      if ($("smsLivePreview")) $("smsLivePreview").textContent = text;
+      const badge = $("smsPreviewCountBadge");
+      if (badge) {
+        badge.textContent = `${text.length} 字 · ${pieces === 1 ? "单条计费" : `拆 ${pieces} 条`}`;
+        badge.className = `tag ${pieces === 1 ? "tag-good" : "tag-warn"}`;
+      }
+    };
+    ["smsSignName", "smsTplMode", "smsDomain"].forEach((id) => {
+      if ($(id)) {
+        $(id).oninput = syncPreview;
+        $(id).onchange = syncPreview;
+      }
+    });
+
+    const saveBtn = $("smsSaveCfgBtn");
+    if (saveBtn) {
+      saveBtn.onclick = async () => {
+        const pickedStages = Array.from(document.querySelectorAll("[data-sms-stage]:checked")).map((el) => el.dataset.smsStage);
+        if (!pickedStages.length) {
+          showToast("请至少勾选 1 个触发 Pass 环节");
+          return;
+        }
+        state.smsSaving = true;
+        renderSettingsView();
+        try {
+          const payload = {
+            enabled: Boolean($("smsEnabled")?.checked),
+            dry_run: Boolean($("smsDryRun")?.checked),
+            access_key_id: ($("smsAkId")?.value || "").trim(),
+            sign_name: ($("smsSignName")?.value || "JobAI").trim(),
+            template_code: ($("smsTplCode")?.value || "").trim(),
+            template_mode: $("smsTplMode")?.value === "nolink" ? "nolink" : "link",
+            report_domain: ($("smsDomain")?.value || "").trim(),
+            delay_minutes: Number($("smsDelayMin")?.value || 45),
+            daily_limit: Number($("smsDailyLimit")?.value || 200),
+            quiet_hours_enabled: Boolean($("smsQuietEnabled")?.checked),
+            show_percentage: Boolean($("smsShowPct")?.checked),
+            lookup_require_last4_on_name: Boolean($("smsRequireLast4")?.checked),
+            allow_report_on_agent_done: Boolean($("smsAllowAgentDone")?.checked),
+            trigger_stages: pickedStages,
+          };
+          const secretVal = ($("smsAkSecret")?.value || "").trim();
+          if (secretVal) payload.access_key_secret = secretVal;
+
+          await api("/settings/sms-report", { method: "PUT", body: JSON.stringify(payload) });
+          await loadSmsReportSettings({ skipRender: true });
+          showToast("阿里云短信与候选人报告配置已保存");
+        } catch (err) {
+          showToast(err.message || "保存失败");
+        } finally {
+          state.smsSaving = false;
+          renderSettingsView();
+        }
+      };
+    }
+
+    const testBtn = $("smsTestSendBtn");
+    if (testBtn) {
+      testBtn.onclick = async () => {
+        const phone = ($("smsTestPhone")?.value || "").trim();
+        if (!phone) return showToast("请输入测试接收手机号");
+        state.smsTesting = true;
+        state.smsTestMsg = "";
+        renderSettingsView();
+        try {
+          const res = await api("/settings/sms-report/test", {
+            method: "POST",
+            body: JSON.stringify({
+              phone,
+              access_key_id: ($("smsAkId")?.value || "").trim() || undefined,
+              access_key_secret: ($("smsAkSecret")?.value || "").trim() || undefined,
+              sign_name: ($("smsSignName")?.value || "").trim() || undefined,
+              template_code: ($("smsTplCode")?.value || "").trim() || undefined,
+              template_mode: $("smsTplMode")?.value || undefined,
+              report_domain: ($("smsDomain")?.value || "").trim() || undefined,
+            }),
+          });
+          state.smsTestMsg = res.ok
+            ? `<span style="color:var(--color-success);font-weight:600">✓ 阿里云 SendSms 受理成功</span> · Code: <code>${esc(res.code)}</code> · BizId: <code>${esc(res.biz_id || "-")}</code> · RequestId: <code>${esc(res.request_id || "-")}</code>`
+            : `<span style="color:var(--color-danger-text);font-weight:600">✕ 阿里云返回失败</span> · Code: <code>${esc(res.code)}</code> · ${esc(res.message || "")}`;
+          showToast(res.ok ? "测试短信已提交阿里云发送" : `测试短信失败：${res.code}`);
+        } catch (err) {
+          state.smsTestMsg = `<span style="color:var(--color-danger-text);font-weight:600">✕ ${esc(err.message || "调用失败")}</span>`;
+          showToast(err.message || "测试短信发送失败");
+        } finally {
+          state.smsTesting = false;
+          renderSettingsView();
+        }
+      };
+    }
+
+    const filterSel = $("smsLogsStatusFilter");
+    if (filterSel) {
+      filterSel.onchange = async (e) => {
+        state.smsLogsStatus = e.target.value;
+        await loadSmsReportSettings();
+      };
+    }
+    const refBtn = $("smsLogsRefreshBtn");
+    if (refBtn) refBtn.onclick = () => loadSmsReportSettings();
+
+    document.querySelectorAll("[data-sms-jump-cand]").forEach((a) => {
+      a.onclick = (e) => {
+        e.preventDefault();
+        goDetail(Number(a.dataset.smsJumpCand));
+      };
+    });
+    document.querySelectorAll("[data-sync-receipt]").forEach((btn) => {
+      btn.onclick = async () => {
+        const nid = Number(btn.dataset.syncReceipt);
+        btn.disabled = true;
+        btn.textContent = "查询中…";
+        try {
+          const res = await api(`/sms-logs/${nid}/sync-receipt`, { method: "POST" });
+          showToast(res.message || "已同步阿里云送达回执");
+          await loadSmsReportSettings();
+        } catch (err) {
+          showToast(err.message || "查询回执失败");
+          btn.disabled = false;
+          btn.textContent = "查回执";
+        }
+      };
+    });
+  }
+
   function renderSettingsView() {
     const root = $("settingsView");
     if (!root) return;
@@ -6911,7 +7502,7 @@
     const canEdit = Boolean((s.can_edit || isSuperAdmin()) && !s.backend_outdated);
     const canEditJobs = Boolean((state.jobsCanEdit || isSuperAdmin()) && !state.jobsBackendOutdated);
     const dirty = draft !== s.interview_mode;
-    const activeTab = state.settingsSubTab === "mode" ? "mode" : "jobs";
+    const activeTab = state.settingsSubTab === "mode" ? "mode" : state.settingsSubTab === "sms" ? "sms" : "jobs";
     const defaultSlug = activeJobForLinks();
     const publicUrl = `${location.origin}/${defaultSlug}`;
 
@@ -7076,24 +7667,38 @@
               <span>面试入口模式</span>
               <em>${s.interview_mode === "resume_first" ? "先传简历" : "开放式"}</em>
             </button>
+            <button type="button" class="settings-subtab ${activeTab === "sms" ? "on" : ""}" data-settings-tab="sms">
+              <span>短信与候选人报告</span>
+              <em>${state.smsReport?.config?.enabled ? (state.smsReport?.config?.dry_run ? "演练" : "已启用") : "阿里云"}</em>
+            </button>
           </div>
           ${
             activeTab === "jobs" && canEditJobs
               ? `<span class="faint">提示：新增或修改岗位后立即生效，无需重启服务</span>`
-              : ""
+              : activeTab === "sms"
+                ? `<a class="btn btn-sm btn-soft" href="/result" target="_blank" rel="noopener">预览候选人查询页 (/result) ↗</a>`
+                : ""
           }
         </div>
 
-        ${activeTab === "jobs" ? renderJobsPanelHtml(canEditJobs) : modePanelsHtml}
+        ${activeTab === "jobs" ? renderJobsPanelHtml(canEditJobs) : activeTab === "sms" ? renderSmsSettingsPanelHtml() : modePanelsHtml}
       </div>
     `;
 
     root.querySelectorAll("[data-settings-tab]").forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
         state.settingsSubTab = btn.dataset.settingsTab;
+        if (state.settingsSubTab === "sms" && !state.smsReport) {
+          await loadSmsReportSettings({ skipRender: true });
+        }
         renderSettingsView();
       };
     });
+
+    if (activeTab === "sms") {
+      bindSmsSettingsEvents();
+      return;
+    }
 
     if (activeTab === "jobs") {
       const btnAi = $("jobCreateAiBtn");
@@ -8461,6 +9066,7 @@
     $("tfSceneScoring").checked = scenes.includes("scoring");
     $("tfSceneResume").checked = scenes.includes("resume_parse");
     if ($("tfSceneJob")) $("tfSceneJob").checked = !tok || scenes.includes("job_generate");
+    if ($("tfSceneReport")) $("tfSceneReport").checked = !tok || scenes.includes("candidate_report");
     $("tfEnabled").checked = tok ? Boolean(tok.enabled) : true;
     $("tfThinking").checked = tok ? Boolean(tok.thinking_enabled) : true;
     $("tfEffort").value = tok ? tok.reasoning_effort || "high" : "high";
@@ -8513,6 +9119,7 @@
     if ($("tfSceneScoring").checked) scenes.push("scoring");
     if ($("tfSceneResume").checked) scenes.push("resume_parse");
     if ($("tfSceneJob")?.checked) scenes.push("job_generate");
+    if ($("tfSceneReport")?.checked) scenes.push("candidate_report");
     if (!scenes.length) {
       errEl.textContent = "请至少选择一个适用 AI 场景";
       return;
@@ -10193,6 +10800,7 @@
     state.agent = "all";
     state.track = "all";
     state.recommendation = "all";
+    state.coopOnly = false;
     state.sort = "score_desc";
     state.q = "";
     state.page = 1;
@@ -10201,6 +10809,10 @@
     $("trackFilter").value = "all";
     $("recFilter").value = "all";
     $("sortSelect").value = "score_desc";
+    if ($("coopFilterBtn")) {
+      $("coopFilterBtn").classList.remove("is-on");
+      $("coopFilterBtn").setAttribute("aria-pressed", "false");
+    }
   }
 
   document.querySelectorAll(".shell-nav .nav-item[data-nav]").forEach((btn) => {
@@ -10266,6 +10878,15 @@
   $("agentFilter").onchange = (e) => { state.agent = e.target.value; state.page = 1; loadList(); };
   $("trackFilter").onchange = (e) => { state.track = e.target.value; state.page = 1; loadList(); };
   $("recFilter").onchange = (e) => { state.recommendation = e.target.value; state.page = 1; loadList(); };
+  if ($("coopFilterBtn")) {
+    $("coopFilterBtn").onclick = () => {
+      state.coopOnly = !state.coopOnly;
+      $("coopFilterBtn").classList.toggle("is-on", state.coopOnly);
+      $("coopFilterBtn").setAttribute("aria-pressed", state.coopOnly ? "true" : "false");
+      state.page = 1;
+      loadList();
+    };
+  }
   $("sortSelect").onchange = (e) => { state.sort = e.target.value; state.page = 1; loadList(); };
 
   // 短名单 Pairwise 相对排序弹窗逻辑

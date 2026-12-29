@@ -248,6 +248,9 @@ export interface DailyReportData {
   agent_distribution?: DailyReportAgentStat[];
   track_distribution?: DailyReportTrackStat[];
   score_buckets?: DailyReportScoreBucket[];
+  reports_generated?: number;
+  sms_sent_today?: number;
+  coop_interested_count?: number;
   admin_url: string;
 }
 
@@ -425,6 +428,11 @@ export function buildDailyReportCard(d: DailyReportData) {
       .map((a) => `${a.agent} **${a.count}**${a.avg_total != null ? `<font color='grey'>(${a.avg_total}分)</font>` : ""}`)
       .join(" · ");
     portraitLines.push(`**AI 工具**　${agentText}`);
+  }
+  if ((d.reports_generated ?? 0) > 0 || (d.sms_sent_today ?? 0) > 0 || (d.coop_interested_count ?? 0) > 0) {
+    portraitLines.push(
+      `**成长报告与合作池**　已生成报告 **${d.reports_generated ?? 0}** 份 · 今日短信 **${d.sms_sent_today ?? 0}** 条 · 未来合作意向 <font color='blue'>**${d.coop_interested_count ?? 0} 人**</font>`,
+    );
   }
   if (portraitLines.length) {
     elements.push({
