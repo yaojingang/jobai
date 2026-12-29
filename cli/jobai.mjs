@@ -216,6 +216,9 @@ function showHelp() {
   bots push-daily <id>                                          立即向机器人推送今日招聘日报
   bots delete <id>                                              解绑删除机器人
 
+  sms status                                                    查看阿里云短信通道状态与报告/合作意向统计
+  sms logs [--status ...] [--limit 30]                          查看个人报告短信发送流水与送达回执
+
 6. 前端页面零停机线上迭代与代码发布
   web deploy [--dir web] --note "<迭代说明>"                    校验打包并零停机发布本地前端页面
   web releases                                                  查看历史页面发布版本与当前生效版本
@@ -982,6 +985,33 @@ async function main() {
       return handleWeb(sub, rest, flags);
     case "code":
       return handleCode(sub, rest, flags);
+    case "sms": {
+      const conn = requireAuth(flags);
+      if (sub === "status") {
+        const data = await apiRequest(conn, "/api/admin/settings/sms-report");
+        const cfg = data.config || {};
+        const st = data.stats || {};
+        out(
+          data,
+          `短信通道：${cfg.enabled ? (cfg.dry_run ? "演练模式(Dry Run)" : "正式发送已开启") : "未开启"} · 签名「${cfg.sign_name || "-"}」· 模板 ${cfg.template_code || "未配置"} · 延迟 ${cfg.delay_minutes ?? 45} 分钟\n报告已生成 ${st.reports_ready ?? 0} 份 · 已阅读 ${st.reports_viewed ?? 0} 份 · 合作意向 ${st.coop_count ?? 0} 人 · 短信待发 ${st.sms_scheduled ?? 0} / 已发 ${st.sms_sent ?? 0} / 送达 ${st.sms_delivered ?? 0}`,
+        );
+        return;
+      }
+      if (sub === "logs") {
+        const p = new URLSearchParams();
+        if (flags.status) p.set("status", String(flags.status));
+        if (flags.limit) p.set("limit", String(flags.limit));
+        const data = await apiRequest(conn, `/api/admin/sms-logs?${p.toString()}`);
+        out(
+          data,
+          (data.items || [])
+            .map((r) => `#${r.id} [${r.status}] ${r.candidate_name} (${r.phone_mask || "无手机号"}) · ${r.job_title} · ${r.sent_at || r.scheduled_at || r.created_at}`)
+            .join("\n") || "暂无短信发送记录",
+        );
+        return;
+      }
+      fail("用法：sms status | sms logs [--status ...] [--limit 30]");
+    }
     case "audit": {
       const conn = requireAuth(flags);
       if (sub !== "list") fail("用法：audit list [--limit 50] [--action ...] [--actor ...]");

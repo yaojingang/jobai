@@ -85,6 +85,11 @@
         <span>岗位页</span>
         <span class="nav-ext">↗</span>
       </a>
+      <a class="nav-item" href="/result" target="_blank" rel="noopener noreferrer">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <span>结果查询页</span>
+        <span class="nav-ext">↗</span>
+      </a>
       <a class="nav-item" href="/submit" target="_blank" rel="noopener noreferrer">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
         <span>提交页</span>
@@ -254,6 +259,7 @@
                 <option value="ai_desc">按 AI 能力优先</option>
                 <option value="ops_desc">按运营能力优先</option>
               </select>
+              <button class="btn btn-sm coop-filter-btn" id="coopFilterBtn" type="button" aria-pressed="false" title="仅筛选在个人面试报告中主动留存了未来合作意向的候选人">有合作意向</button>
               <button class="btn btn-sm btn-soft" id="openPairwiseBtn" type="button" title="从已评分候选人中选择 2–6 位执行位置交换两两对比排序">短名单对比</button>
             </div>
           </div>
@@ -717,6 +723,7 @@
             <label class="scene-check"><input type="checkbox" id="tfSceneScoring" checked><span>AI 初面评分</span></label>
             <label class="scene-check"><input type="checkbox" id="tfSceneResume" checked><span>简历 AI 识别</span></label>
             <label class="scene-check"><input type="checkbox" id="tfSceneJob" checked><span>岗位 AI 生成</span></label>
+            <label class="scene-check"><input type="checkbox" id="tfSceneReport" checked><span>候选人成长报告</span></label>
           </div>
         </div>
         <label class="form-field">

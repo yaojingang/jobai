@@ -7551,3 +7551,162 @@ body.nav-drawer-open {
   font-size: 12.5px;
   line-height: 1.5;
 }
+
+/* ---------- 个人 AI 面试报告与阿里云短信管控模块 ---------- */
+.coop-filter-btn.is-on {
+  background: var(--color-purple-soft);
+  border-color: rgba(124, 92, 252, 0.38);
+  color: var(--color-purple);
+  font-weight: 600;
+}
+
+.cand-report-sms-card {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--color-brand-line);
+  background: linear-gradient(90deg, #f3f7ff, #f9fbff);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cand-report-sms-card.is-neutral {
+  border-color: var(--color-line);
+  background: #fafbfd;
+}
+.cand-report-sms-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cand-report-sms-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+.cand-report-sms-meta {
+  font-size: 12px;
+  color: var(--color-sub);
+  line-height: 1.6;
+}
+.cand-report-sms-meta code {
+  font-size: 11.5px;
+  background: rgba(15, 98, 254, 0.08);
+  color: var(--color-brand);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+.cand-report-sms-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.sms-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.sms-kpi-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: 13px;
+  padding: 13px 16px;
+}
+.sms-kpi-card span {
+  display: block;
+  font-size: 12px;
+  color: var(--color-sub);
+}
+.sms-kpi-card strong {
+  display: block;
+  margin-top: 6px;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.sms-kpi-card small {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--color-faint);
+}
+
+.sms-config-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.sms-preview-box {
+  background: var(--color-wash);
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 12.5px;
+  color: var(--color-ink);
+  line-height: 1.65;
+}
+.sms-test-row {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sms-test-result {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--color-sub);
+  line-height: 1.6;
+}
+.sms-stage-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+.sms-stage-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--color-control-text);
+  cursor: pointer;
+}
+.sms-log-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.sms-log-table th {
+  text-align: left;
+  padding: 10px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-sub);
+  background: #fafbfd;
+  border-bottom: 1px solid var(--color-line);
+  white-space: nowrap;
+}
+.sms-log-table td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--color-line);
+  vertical-align: middle;
+}
+
+@media (max-width: 960px) {
+  .sms-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sms-config-split { grid-template-columns: 1fr; }
+}

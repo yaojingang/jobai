@@ -67,6 +67,12 @@ flowchart LR
 - **双模式准入与开放式简历补传**：支持全局切换「开放面试（领码即面，对话中引导随交简历、支持 multipart 一体提交与 24 小时补传令牌）」或「先交简历，初筛通过再发面试码」，内置 PDF/Word 简历提取（学校、年龄、工作年限等）与 5 维简历 AI 评估。
 - **Scoring v2 原子化评分与防通胀复核**：结合原子检查清单、证据等级封顶、作品链接自动抓取核验、成对排序校准与人工复核确认/撤回，降低高分通胀并提升排序可信度。
 - **全周期招聘漏斗管理**：覆盖 `待Agent面 → 已Agent面 → 待初试 → 已初试 → 复试中 → 已录用` 全流程，支持任意环节本轮 Pass 归因与一键恢复，以及飞书日报卡片 2.0 推送。
+- **个人 AI 面试成长报告（`/r/:token`）与未来合作池**：
+  - 双轨隔离生成面向候选人的温和、鼓励向《个人 AI 面试成长报告》，严格剥离内部风控标记与扣分项，包含三维 Apple 风格能力圆环、可交互 11 维能力雷达与细项剖析、Q1–Q10 对话节奏图、高光证据卡片、成长建议、一键 Canvas 分享长图以及「未来合作意向」留存与候选人满意度反馈。
+- **阿里云短信延迟通知（Dysmsapi OpenAPI V3）**：
+  - 零外部 SDK 依赖原生实现 `ACS3-HMAC-SHA256` 签名、`SendSms` 发送与 `QuerySendDetails` 运营商回执同步；仅对识别到有效 11 位手机号且完成 AI 初面的 Pass 候选人触发 15–60 分钟缓冲延迟发信，支持 21:00–09:00 夜间静默顺延、缓冲期内 HR 恢复阶段自动撤销、每日上限熔断、演练模式（Dry Run）与字段级 AES-256-GCM 凭据加密。
+- **候选人进度与报告统一查询入口（`/result`）**：
+  - 招聘页直达单输入框查询（输入姓名、11 位手机号或面试码均可），覆盖全 7 个漏斗阶段与未识别手机号场景，支持同名隐私防撞自动核验（手机号后 4 位 / 面试码）与历史记录秒级按需补生成。
 - **多岗位中心与双模式建岗**：
   - 每个岗位拥有独立公开路径（`/<slug>`）、专属面试码前缀（如 `GEO-`、`PM-`）、独立面试协议（`brief.md`）、独立评分规则与自定义前台页面。
   - **模板派生模式**：一键克隆标准模板页与面试协议，可视化编辑英雄区、岗位亮点、要求与 FAQ 文案。
@@ -144,7 +150,7 @@ npm run dev
 ```bash
 npm run typecheck                                    # TypeScript 类型检查
 npm run build                                        # 构建 dist/
-node --check web/admin.js && node --check web/candidate.js  # 前端语法检查
+node --check web/admin.js web/candidate.js web/report.js web/result.js cli/jobai.mjs  # 前端与 CLI 语法检查
 npm test                                             # 运行全部单元测试与集成测试
 ```
 
@@ -169,6 +175,10 @@ npm run cli -- web rollback <WEB-RELEASE-NO|disk>
 # 4. 校验并发布代码 / 热更新面试协议
 npm run cli -- code check
 npm run cli -- code brief-deploy --note "更新面试问题"
+
+# 5. 查看阿里云短信通道状态与发送流水
+npm run cli -- sms status
+npm run cli -- sms logs --limit 30
 ```
 
 ---
@@ -183,13 +193,13 @@ jobai/
 ├── schemas/                # 面试提交 JSON Schema（interview-submission.v1.json）
 ├── scripts/                # 初始化脚本（init-env.sh）、PG 初始化与演示数据脚本
 ├── src/
-│   ├── db/                 # PostgreSQL 连接池与 8 个幂等 SQL 迁移文件
+│   ├── db/                 # PostgreSQL 连接池与 15 个幂等 SQL 迁移文件
 │   ├── http/               # Hono 应用路由（公开页、MCP、候选人 API、后台与岗位 API）
 │   ├── llm/                # 多模型评分与 AI 生成适配层（DeepSeek / Claude / Mock）
 │   ├── services/           # 岗位管理、AI 建岗、页面渲染、简历解析、飞书与发布服务
 │   └── worker/             # 异步评分、简历初筛与定时日报 Worker
 ├── tests/                  # 单元测试与端到端集成测试（Vitest）
-├── web/                    # 无构建零依赖原生前端（候选人落地页、提交页、登录页、管理后台）
+├── web/                    # 无构建零依赖原生前端（岗位页、结果查询页、个人报告页、提交页、登录页、管理后台）
 ├── .agents/skills/         # 配套 AI 工作台 Skill（jobai-admin）
 ├── compose.yaml            # 本地开发数据库 Compose
 ├── compose.prod.yaml       # 一体化生产部署 Compose

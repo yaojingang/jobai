@@ -95,7 +95,10 @@ export async function collectDailyReportData(db: Db, publicBaseUrl: string, now 
          (SELECT count(*) FROM reviews WHERE status = 'first_done')::int AS first_done,
          (SELECT count(*) FROM reviews WHERE status = 'second_round')::int AS second_round,
          (SELECT count(*) FROM reviews WHERE status = 'hired')::int AS hired,
-         (SELECT count(*) FROM reviews WHERE status = 'rejected')::int AS rejected`,
+         (SELECT count(*) FROM reviews WHERE status = 'rejected')::int AS rejected,
+         (SELECT count(*) FROM candidate_reports WHERE status = 'ready')::int AS reports_generated,
+         (SELECT count(*) FROM sms_notifications WHERE status IN ('sent', 'delivered') AND (timezone('Asia/Shanghai', sent_at))::date = $1::date)::int AS sms_sent_today,
+         (SELECT count(*) FROM candidate_reports WHERE coop_interest = true)::int AS coop_interested_count`,
       [date],
     ),
     db.query<{

@@ -159,6 +159,8 @@ export function createApp(deps: AppDeps) {
       "Disallow: /admin",
       "Disallow: /api/",
       "Disallow: /submit",
+      "Disallow: /result",
+      "Disallow: /r/",
       `Sitemap: ${deps.config.publicBaseUrl}/sitemap.xml`,
       "",
     ].join("\n");
@@ -209,6 +211,16 @@ ${jobEntries}
   });
   app.get("/submit", (c) => sendWeb(c, "submit.html", "no-cache", true));
   app.get("/privacy", (c) => sendWeb(c, "privacy.html", "no-cache", true));
+  app.get("/result", async (c) => {
+    const res = await sendWeb(c, "result.html", "private, no-store", true);
+    res.headers.set("x-robots-tag", "noindex, nofollow");
+    return res;
+  });
+  app.get("/r/:token", async (c) => {
+    const res = await sendWeb(c, "report.html", "private, no-store", true);
+    res.headers.set("x-robots-tag", "noindex, nofollow");
+    return res;
+  });
   /** 服务端直出登录页可用方式（飞书 / 密码），彻底消除登录卡片高度塌陷后突然弹开的闪跳 */
   async function sendLoginPage(c: Context): Promise<Response> {
     const [{ text: rawHtml, releaseNo }, activeUsersRes] = await Promise.all([

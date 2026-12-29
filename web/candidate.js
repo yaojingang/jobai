@@ -198,6 +198,9 @@
     $("issuedWrap").classList.remove("is-show");
     $("submittedCard").classList.add("is-show");
     $("submittedCode").textContent = code;
+    if ($("submittedResultLink")) {
+      $("submittedResultLink").href = `/result?code=${encodeURIComponent(code)}`;
+    }
     syncNavCta("已提交记录");
     updateProgress(4);
   }

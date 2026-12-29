@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>查询面试进度与个人报告 · JobAI 招聘</title>
+<meta name="description" content="输入姓名或手机号即可实时查询 JobAI 招聘进度与专属个人 AI 面试成长报告。">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#fbfbfd">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f62fe'/%3E%3Cpath d='M16 7 7 11.5 16 16l9-4.5L16 7zm-9 9.5L16 21l9-4.5m-18 4L16 25l9-4.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/report.css">
+</head>
+<body class="rpt-body">
+
+<header class="rpt-nav">
+  <div class="rpt-nav-inner">
+    <a class="r-brand" href="/geo-ops">
+      <span class="r-brand-mark" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+      </span>
+      <span>JobAI · 招聘</span>
+      <span class="r-brand-code">RESULT PORTAL</span>
+    </a>
+    <div class="r-nav-actions">
+      <a class="r-pill-btn" href="/geo-ops">← 返回招聘页</a>
+    </div>
+  </div>
+</header>
+
+<main class="lookup-shell">
+  <div class="lookup-hero">
+    <div class="r-kicker">CANDIDATE STATUS &amp; AI REPORT</div>
+    <h1>查询面试进度与个人报告</h1>
+    <p>无需注册登录，输入您的<strong>姓名</strong>或<strong>手机号</strong>任一信息，即可查看实时招聘进度与专属个人 AI 面试成长报告。</p>
+  </div>
+
+  <section class="lookup-card" aria-label="面试进度与报告查询表单">
+    <form class="lookup-form" id="lookupForm" novalidate>
+      <div class="lookup-input-wrap">
+        <svg class="lookup-search-ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input class="lookup-input" id="lookupInput" type="text" placeholder="请输入姓名或 11 位手机号（也可输面试码）" maxlength="40" autocomplete="off">
+      </div>
+      <button class="lookup-submit" id="lookupSubmitBtn" type="submit">立即查询</button>
+    </form>
+    <div class="lookup-hint">提示：仅填写姓名即可查询；若系统检测到重名记录，将引导您输入手机号后 4 位或面试码以保护个人隐私。</div>
+  </section>
+
+  <section class="lookup-result" id="lookupResult" aria-live="polite"></section>
+
+  <footer class="rpt-footer" style="margin-top:36px">
+    <div>本查询通道仅展示脱敏进度与本人成长报告，完整联系方式全程加密保护 · <a href="/privacy" target="_blank" rel="noopener">个人信息使用说明</a></div>
+    <div>© JobAI 招聘</div>
+  </footer>
+</main>
+
+<div class="rpt-toast" id="rptToast" role="status" aria-live="polite"></div>
+
+<script src="/assets/result.js" defer></script>
+</body>
+</html>

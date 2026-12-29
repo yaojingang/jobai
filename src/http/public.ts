@@ -2,10 +2,22 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { z } from "zod";
+import {
+  CoopInterestBodySchema,
+  ReportFeedbackBodySchema,
+  ResultLookupBodySchema,
+} from "../contracts/candidate-report.js";
+import { EFFECTIVE_STAGE_SQL, type FunnelStatus, type RejectStage } from "../contracts/funnel.js";
 import { validateSubmission, type Submission } from "../contracts/submission.js";
 import { withTx } from "../db/pool.js";
+import { getSmsReportConfig, maskPhone } from "../services/aliyun-sms.js";
 import { fullPrompt, shortPrompt } from "../services/brief.js";
-import { encrypt, generateCode, hmac, randomToken } from "../services/crypto.js";
+import {
+  buildOpeningParagraphsForStage,
+  generateAndSaveCandidateReport,
+  type StoredCandidateReport,
+} from "../services/candidate-report.js";
+import { decrypt, encrypt, generateCode, hmac, randomToken } from "../services/crypto.js";
 import { getJobById, resolveJobBrief } from "../services/jobs.js";
 import { computePhoneHash, isValidCnPhone, normalizeCandidateName, normalizePhone } from "../services/phone.js";
 import { RateLimiter } from "../services/ratelimit.js";
@@ -93,6 +105,8 @@ export function publicApi(deps: AppDeps) {
   const startLimiter = new RateLimiter(30, HOUR);
   const resumeLimiter = new RateLimiter(15, HOUR);
   const submitLimiter = new RateLimiter(20, HOUR);
+  const lookupLimiter = new RateLimiter(12, 10 * 60_000);
+  const feedbackLimiter = new RateLimiter(30, HOUR);
   const ip = (c: Parameters<typeof clientIp>[0]) => clientIp(c, config.TRUST_PROXY);
 
   // 候选人的 AI 工作台从任意来源调用
@@ -780,6 +794,437 @@ export function publicApi(deps: AppDeps) {
       attachment_count: attCount,
       can_upload_resume: canUploadResume,
     });
+  });
+
+  // ---------- 招聘页统一进度与个人报告查询（支持单框输入姓名 / 11位手机号 / 面试码） ----------
+
+  function maskInterviewCode(code: string): string {
+    const parts = String(code || "").split("-");
+    if (parts.length === 2 && parts[1]!.length >= 4) {
+      return `${parts[0]}-**${parts[1]!.slice(-4)}`;
+    }
+    return code;
+  }
+
+  function tryDecryptContact(enc: string): string {
+    if (!enc) return "";
+    try {
+      return decrypt(enc, config.CONTACT_ENC_KEY);
+    } catch {
+      return "";
+    }
+  }
+
+  function buildStageCopy(opts: {
+    status: FunnelStatus;
+    rejectedStage: RejectStage | null;
+    hasSubmission: boolean;
+    hasReport: boolean;
+    jobTitle: string;
+    hostName: string;
+    scheduleText?: string | null;
+  }): { badge_label: string; tone: "warm" | "progress" | "hired" | "pending"; message: string } {
+    if (opts.status === "hired") {
+      return {
+        badge_label: "已录用 · 欢迎加入团队",
+        tone: "hired",
+        message: `热烈欢迎加入「${opts.jobTitle}」团队！Offer 与入职安排将由 HR 同步给你。${opts.hasReport ? "我们也为你保留了个人 AI 初面纪念报告，随时可查看保存。" : ""}`,
+      };
+    }
+    if (opts.status === "first_pending" || opts.status === "first_done" || opts.status === "second_round") {
+      const labelMap: Record<string, string> = {
+        first_pending: "恭喜进入初试阶段",
+        first_done: "初试已完成 · 评估推进中",
+        second_round: "恭喜进入复试阶段",
+      };
+      const schedPart = opts.scheduleText ? ` 已安排面试时间：${opts.scheduleText}。` : " HR 将与你沟通具体面试安排。";
+      return {
+        badge_label: labelMap[opts.status] || "面试推进中",
+        tone: "progress",
+        message: `恭喜你通过「${opts.jobTitle}」AI 初面筛选！${schedPart}${opts.hasReport ? " 欢迎先查看你的个人 AI 初面能力洞察报告作为热身回顾。" : ""}`,
+      };
+    }
+    if (opts.status === "rejected") {
+      if (opts.hasSubmission) {
+        return {
+          badge_label: "AI 初面已完成 · 暂不推进",
+          tone: "warm",
+          message: `感谢你认真完成「${opts.jobTitle}」AI 初面。结合当前阶段岗位侧重，本次暂未进入下一轮。${
+            opts.hasReport
+              ? "我们已为你准备好专属《个人 AI 面试成长报告》，并将你纳入精选人才与未来合作池，欢迎查阅报告。"
+              : "个人 AI 面试成长报告正在整理中，稍后刷新即可查看。"
+          }`,
+        };
+      }
+      return {
+        badge_label: "简历评估完成 · 暂不推进",
+        tone: "warm",
+        message: `感谢你关注并投递「${opts.jobTitle}」岗位。结合当前阶段招聘侧重，本次暂未进入 AI 初面环节，已将你的信息留存至人才池，期待未来合适机会再次联系。`,
+      };
+    }
+    if (opts.status === "agent_done") {
+      return {
+        badge_label: "AI 初面已完成 · 认真评估中",
+        tone: "pending",
+        message: `已收到你的「${opts.jobTitle}」AI 初面记录，${opts.hostName}与招聘团队正在认真评估中，预计 3 个工作日内同步反馈。${
+          opts.hasReport ? " 你也可以提前查看个人 AI 初面能力洞察报告。" : ""
+        }`,
+      };
+    }
+    return {
+      badge_label: "已登记 · 待完成 AI 初面",
+      tone: "pending",
+      message: `你已登记「${opts.jobTitle}」岗位，尚未提交 AI 初面记录。可返回岗位页领取或继续使用面试码完成 10 题对话。`,
+    };
+  }
+
+  interface LookupRow {
+    id: number;
+    code: string;
+    job_id: string;
+    job_title: string;
+    host_name: string;
+    name: string;
+    contact_enc: string;
+    phone_hash: string | null;
+    session_status: string;
+    has_submission: boolean;
+    has_score: boolean;
+    review_status: FunnelStatus;
+    rejected_stage: RejectStage | null;
+    updated_at: Date | null;
+    report_token: string | null;
+    report_status: string | null;
+    upcoming_start_at: Date | null;
+    upcoming_location: string | null;
+  }
+
+  app.post("/result/lookup", async (c) => {
+    if (!lookupLimiter.take(ip(c))) {
+      return apiError(c, 429, "RATE_LIMITED", "查询过于频繁，请 10 分钟后再试");
+    }
+    const parsed = ResultLookupBodySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return apiError(c, 422, "VALIDATION_FAILED", parsed.error.issues[0]?.message || "请输入姓名或手机号");
+    }
+
+    const rawQuery = parsed.data.query.trim();
+    const verifier = (parsed.data.verifier || "").trim();
+    const normPhone = normalizePhone(rawQuery);
+    const isPhoneQuery = isValidCnPhone(normPhone);
+    const isCodeQuery = /^[A-Z]{2,6}-[A-Z0-9]{6}$/i.test(rawQuery);
+    const cfg = await getSmsReportConfig(db);
+
+    const baseSelect = `
+      SELECT s.id, s.code, s.job_id,
+             COALESCE(j.title, 'GEO 运营') AS job_title,
+             COALESCE(NULLIF(j.host_name, ''), '招聘负责人') AS host_name,
+             s.name, s.contact_enc, s.phone_hash,
+             s.status AS session_status,
+             (sub.session_id IS NOT NULL) AS has_submission,
+             (sc.session_id IS NOT NULL) AS has_score,
+             (${EFFECTIVE_STAGE_SQL}) AS review_status,
+             CASE WHEN r.status = 'rejected'
+                  THEN COALESCE(r.rejected_stage, CASE WHEN sub.session_id IS NULL THEN 'resume' ELSE 'agent_done' END)
+                  ELSE NULL
+             END AS rejected_stage,
+             COALESCE(r.updated_at, sc.scored_at, s.submitted_at, s.issued_at) AS updated_at,
+             cr.share_token AS report_token,
+             cr.status AS report_status,
+             (SELECT isch.start_at FROM interview_schedules isch WHERE isch.session_id = s.id AND isch.end_at >= now() ORDER BY isch.start_at ASC LIMIT 1) AS upcoming_start_at,
+             (SELECT isch.location FROM interview_schedules isch WHERE isch.session_id = s.id AND isch.end_at >= now() ORDER BY isch.start_at ASC LIMIT 1) AS upcoming_location
+      FROM sessions s
+      LEFT JOIN jobs j ON j.id = s.job_id
+      LEFT JOIN submissions sub ON sub.session_id = s.id
+      LEFT JOIN scores sc ON sc.session_id = s.id
+      LEFT JOIN reviews r ON r.session_id = s.id
+      LEFT JOIN candidate_reports cr ON cr.session_id = s.id`;
+
+    let matchedRows: LookupRow[] = [];
+
+    if (isPhoneQuery) {
+      const pHash = computePhoneHash(config.SESSION_SECRET, normPhone);
+      if (pHash) {
+        const res = await db.query<LookupRow>(
+          `${baseSelect}
+           WHERE s.phone_hash = $1
+             AND (sub.session_id IS NOT NULL OR s.source = 'resume_upload' OR s.status IN ('issued', 'started'))
+           ORDER BY COALESCE(s.submitted_at, s.issued_at) DESC, s.id DESC
+           LIMIT 10`,
+          [pHash],
+        );
+        matchedRows = res.rows;
+      }
+    } else if (isCodeQuery) {
+      const res = await db.query<LookupRow>(
+        `${baseSelect}
+         WHERE s.code = $1
+         LIMIT 1`,
+        [rawQuery.toUpperCase()],
+      );
+      matchedRows = res.rows;
+    } else {
+      const cleanName = normalizeCandidateName(rawQuery);
+      const res = await db.query<LookupRow>(
+        `${baseSelect}
+         WHERE lower(regexp_replace(trim(s.name), '\\s+', '', 'g')) = lower(regexp_replace(trim($1), '\\s+', '', 'g'))
+           AND (sub.session_id IS NOT NULL OR s.source = 'resume_upload' OR s.status IN ('issued', 'started'))
+         ORDER BY COALESCE(s.submitted_at, s.issued_at) DESC, s.id DESC
+         LIMIT 20`,
+        [cleanName],
+      );
+      matchedRows = res.rows;
+    }
+
+    c.header("cache-control", "private, no-store");
+    c.header("x-robots-tag", "noindex, nofollow");
+
+    if (matchedRows.length === 0) {
+      return c.json({ status: "not_found", items: [] });
+    }
+
+    // 姓名查询防重名/隐私保护：识别属于多少个不同的自然人（按 phone_hash 分组，无手机号的按各自 session 独立计）
+    if (!isPhoneQuery && !isCodeQuery) {
+      const personKeys = new Set(matchedRows.map((r) => r.phone_hash || `session:${r.id}`));
+      const needVerify = personKeys.size > 1 || cfg.lookup_require_last4_on_name;
+      if (needVerify) {
+        if (!verifier) {
+          return c.json({
+            status: "need_verification",
+            match_count: personKeys.size,
+            message:
+              personKeys.size > 1
+                ? `查询到 ${personKeys.size} 位同名记录，为保护您的个人隐私，请补充手机号后 4 位或完整面试码确认本人身份`
+                : "为保护您的个人隐私，请补充手机号后 4 位或完整面试码查看完整结果与报告",
+          });
+        }
+        const vUpper = verifier.toUpperCase();
+        const vDigits = verifier.replace(/\D/g, "");
+        matchedRows = matchedRows.filter((r) => {
+          if (r.code.toUpperCase() === vUpper) return true;
+          if (vDigits.length === 4) {
+            const plain = normalizePhone(tryDecryptContact(r.contact_enc));
+            if (isValidCnPhone(plain) && plain.endsWith(vDigits)) return true;
+          }
+          return false;
+        });
+        if (matchedRows.length === 0) {
+          return c.json({
+            status: "verification_failed",
+            message: "手机号后 4 位或面试码不匹配，请核对后重试",
+          });
+        }
+      }
+    }
+
+    const items = [];
+    for (const r of matchedRows) {
+      const eligibleForReport =
+        r.has_submission &&
+        r.has_score &&
+        (r.review_status === "rejected" ||
+          r.review_status === "first_pending" ||
+          r.review_status === "first_done" ||
+          r.review_status === "second_round" ||
+          r.review_status === "hired" ||
+          (r.review_status === "agent_done" && cfg.allow_report_on_agent_done));
+
+      let reportToken = r.report_status === "ready" ? r.report_token : null;
+      // 历史存量或尚未预生成的合格候选人：查询时先用确定性引擎 <20ms 秒级生成防超时，再后台异步用 AI 润色升级
+      if (eligibleForReport && !reportToken) {
+        try {
+          const created = await generateAndSaveCandidateReport(db, config, Number(r.id), { useAi: false });
+          if (created?.status === "ready") {
+            reportToken = created.share_token;
+            void enqueue(db, "generate_candidate_report", { session_id: Number(r.id), force: true }).catch(() => {});
+          }
+        } catch {
+          // 隔离异常，不阻断进度结果返回
+        }
+      }
+
+      const plainPhone = normalizePhone(tryDecryptContact(r.contact_enc));
+      const pMask = isValidCnPhone(plainPhone) ? maskPhone(plainPhone) : "";
+      const schedText = r.upcoming_start_at
+        ? `${new Date(r.upcoming_start_at).toLocaleString("zh-CN", {
+            timeZone: "Asia/Shanghai",
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+          })}${r.upcoming_location ? ` · ${r.upcoming_location}` : ""}`
+        : null;
+
+      const copy = buildStageCopy({
+        status: r.review_status,
+        rejectedStage: r.rejected_stage,
+        hasSubmission: r.has_submission,
+        hasReport: Boolean(reportToken),
+        jobTitle: r.job_title,
+        hostName: r.host_name,
+        scheduleText: schedText,
+      });
+
+      items.push({
+        candidate_name: r.name,
+        job_id: r.job_id,
+        job_title: r.job_title,
+        code_mask: maskInterviewCode(r.code),
+        phone_mask: pMask || "未登记手机号",
+        has_phone: Boolean(pMask),
+        review_status: r.review_status,
+        rejected_stage: r.rejected_stage,
+        has_submission: r.has_submission,
+        badge_label: copy.badge_label,
+        tone: copy.tone,
+        message: copy.message,
+        schedule: schedText,
+        updated_at: r.updated_at ? new Date(r.updated_at).toISOString() : null,
+        has_report: Boolean(reportToken),
+        report_token: reportToken,
+        report_url: reportToken ? `/r/${reportToken}` : null,
+      });
+    }
+
+    return c.json({ status: "ok", items });
+  });
+
+  app.get("/reports/:token", async (c) => {
+    const token = c.req.param("token").trim();
+    if (!/^[a-zA-Z0-9]{6,32}$/.test(token)) {
+      return apiError(c, 404, "NOT_FOUND", "报告链接无效或已过期");
+    }
+
+    const [repRes, cfg] = await Promise.all([
+      db.query<
+        StoredCandidateReport & {
+          review_status: FunnelStatus;
+          rejected_stage: RejectStage | null;
+          job_id: string;
+          job_title: string;
+          upcoming_start_at: Date | null;
+          upcoming_location: string | null;
+        }
+      >(
+        `SELECT cr.*,
+                s.job_id,
+                COALESCE(j.title, 'GEO 运营') AS job_title,
+                (${EFFECTIVE_STAGE_SQL}) AS review_status,
+                CASE WHEN r.status = 'rejected'
+                     THEN COALESCE(r.rejected_stage, CASE WHEN sub.session_id IS NULL THEN 'resume' ELSE 'agent_done' END)
+                     ELSE NULL
+                END AS rejected_stage,
+                (SELECT isch.start_at FROM interview_schedules isch WHERE isch.session_id = s.id AND isch.end_at >= now() ORDER BY isch.start_at ASC LIMIT 1) AS upcoming_start_at,
+                (SELECT isch.location FROM interview_schedules isch WHERE isch.session_id = s.id AND isch.end_at >= now() ORDER BY isch.start_at ASC LIMIT 1) AS upcoming_location
+         FROM candidate_reports cr
+         JOIN sessions s ON s.id = cr.session_id
+         LEFT JOIN jobs j ON j.id = s.job_id
+         LEFT JOIN submissions sub ON sub.session_id = s.id
+         LEFT JOIN reviews r ON r.session_id = s.id
+         WHERE cr.share_token = $1 AND cr.status = 'ready'
+         LIMIT 1`,
+        [token],
+      ),
+      getSmsReportConfig(db),
+    ]);
+
+    const rep = repRes.rows[0];
+    if (!rep) {
+      return apiError(c, 404, "NOT_FOUND", "未找到对应的个人 AI 面试报告，可能尚未生成或已超过保存期限");
+    }
+
+    // 异步递增阅读次数（不阻断响应）
+    void db
+      .query(
+        `UPDATE candidate_reports
+         SET view_count = view_count + 1,
+             first_viewed_at = COALESCE(first_viewed_at, now()),
+             last_viewed_at = now()
+         WHERE session_id = $1`,
+        [rep.session_id],
+      )
+      .catch(() => {});
+
+    // 防阶段变更文案错位：若候选人当前漏斗阶段已变化（例如由初试推进转为 Pass），实时对齐开场白语境
+    const alignedReport = { ...rep.payload };
+    const stageChanged =
+      alignedReport.generated_for_status &&
+      (alignedReport.generated_for_status !== rep.review_status ||
+        (rep.review_status === "rejected" &&
+          alignedReport.generated_for_rejected_stage !== rep.rejected_stage));
+    if (stageChanged || (!alignedReport.generated_for_status && rep.review_status !== "rejected")) {
+      alignedReport.opening_paragraphs = buildOpeningParagraphsForStage(
+        rep.job_title || alignedReport.job_title,
+        rep.review_status,
+        rep.rejected_stage,
+      );
+    }
+
+    c.header("cache-control", "private, no-store");
+    c.header("x-robots-tag", "noindex, nofollow");
+
+    return c.json({
+      share_token: rep.share_token,
+      report_code: `RPT-${rep.share_token.slice(0, 6).toUpperCase()}`,
+      review_status: rep.review_status,
+      rejected_stage: rep.rejected_stage,
+      show_percentage: cfg.show_percentage,
+      upcoming_schedule: rep.upcoming_start_at
+        ? {
+            start_at: new Date(rep.upcoming_start_at).toISOString(),
+            location: rep.upcoming_location || "",
+          }
+        : null,
+      coop_interest: Boolean(rep.coop_interest),
+      coop_tags: Array.isArray(rep.coop_tags) ? rep.coop_tags : [],
+      coop_note: rep.coop_note || "",
+      feedback_rating: rep.feedback_rating ?? null,
+      report: alignedReport,
+    });
+  });
+
+  app.post("/reports/:token/interest", async (c) => {
+    if (!feedbackLimiter.take(ip(c))) return apiError(c, 429, "RATE_LIMITED", "提交过于频繁，请稍后再试");
+    const token = c.req.param("token").trim();
+    if (!/^[a-zA-Z0-9]{6,32}$/.test(token)) return apiError(c, 404, "NOT_FOUND", "报告不存在");
+
+    const parsed = CoopInterestBodySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return apiError(c, 422, "VALIDATION_FAILED", "参数格式不正确");
+
+    const { rows } = await db.query<{ session_id: number; coop_interest: boolean; coop_tags: string[] }>(
+      `UPDATE candidate_reports
+       SET coop_interest = $2,
+           coop_tags = $3::text[],
+           coop_note = $4,
+           coop_submitted_at = CASE WHEN $2 THEN now() ELSE coop_submitted_at END,
+           updated_at = now()
+       WHERE share_token = $1
+       RETURNING session_id, coop_interest, coop_tags`,
+      [token, parsed.data.interested, parsed.data.tags, parsed.data.note],
+    );
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "报告不存在");
+    return c.json({ ok: true, coop_interest: rows[0].coop_interest, coop_tags: rows[0].coop_tags });
+  });
+
+  app.post("/reports/:token/feedback", async (c) => {
+    if (!feedbackLimiter.take(ip(c))) return apiError(c, 429, "RATE_LIMITED", "提交过于频繁，请稍后再试");
+    const token = c.req.param("token").trim();
+    if (!/^[a-zA-Z0-9]{6,32}$/.test(token)) return apiError(c, 404, "NOT_FOUND", "报告不存在");
+
+    const parsed = ReportFeedbackBodySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return apiError(c, 422, "VALIDATION_FAILED", "反馈选项无效");
+
+    const { rows } = await db.query<{ feedback_rating: string }>(
+      `UPDATE candidate_reports
+       SET feedback_rating = $2,
+           feedback_note = $3,
+           updated_at = now()
+       WHERE share_token = $1
+       RETURNING feedback_rating`,
+      [token, parsed.data.rating, parsed.data.note],
+    );
+    if (!rows[0]) return apiError(c, 404, "NOT_FOUND", "报告不存在");
+    return c.json({ ok: true, feedback_rating: rows[0].feedback_rating });
   });
 
   return app;

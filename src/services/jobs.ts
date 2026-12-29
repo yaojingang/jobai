@@ -60,6 +60,7 @@ export interface JobRow {
   jd_markdown: string;
   requirements: string;
   bonus_note: string;
+  sms_short_title?: string;
   host_name: string;
   host_title: string;
   brief_markdown: string;
@@ -102,6 +103,8 @@ export const RESERVED_JOB_SLUGS = new Set([
   "static",
   "public",
   "favicon.ico",
+  "result",
+  "r",
 ]);
 
 export const DEFAULT_GEO_OPS_PAGE_CONFIG: Required<Omit<JobPageConfig, "sim">> & { sim: JobSimDialogue } = {
