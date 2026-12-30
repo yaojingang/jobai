@@ -255,11 +255,12 @@ describe("个人 AI 面试报告、阿里云延迟短信与招聘页查询全链
     });
     const { report: repMeta } = (await genRes.json()) as { report: { share_token: string } };
     const rpt1 = (await (await app.request(`/api/v1/reports/${repMeta.share_token}`)).json()) as {
-      report: { opening_paragraphs: string[] };
+      report: { opening_paragraphs: string[]; stage_conclusion?: { stage_label: string; tone: string } };
     };
-    expect(rpt1.report.opening_paragraphs.join("")).toContain("下一轮面试推进");
+    expect(rpt1.report.opening_paragraphs.join("")).toContain("下一轮面试流程");
+    expect(rpt1.report.stage_conclusion?.tone).toBe("progress");
 
-    // 2. 随后改为 Pass（不重跑 Worker），直接读取报告必须实时对齐为委婉 Pass 致谢而非「恭喜进入下一轮」
+    // 2. 随后改为 Pass（不重跑 Worker），直接读取报告必须实时对齐为坦诚尊重的 Pass 结论而非「进入初试」
     await app.request(`/api/admin/candidates/${cand.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json", cookie },
@@ -267,11 +268,13 @@ describe("个人 AI 面试报告、阿里云延迟短信与招聘页查询全链
     });
     const rpt2 = (await (await app.request(`/api/v1/reports/${repMeta.share_token}`)).json()) as {
       review_status: string;
-      report: { opening_paragraphs: string[] };
+      report: { opening_paragraphs: string[]; stage_conclusion?: { stage_label: string; tone: string; role_focus_note: string } };
     };
     expect(rpt2.review_status).toBe("rejected");
-    expect(rpt2.report.opening_paragraphs.join("")).not.toContain("下一轮面试推进");
-    expect(rpt2.report.opening_paragraphs.join("")).toContain("暂未达成最终录用");
+    expect(rpt2.report.opening_paragraphs.join("")).not.toContain("下一轮面试流程");
+    expect(rpt2.report.opening_paragraphs.join("")).toContain("暂未与我们当下阶段的岗位侧重完全匹配");
+    expect(rpt2.report.stage_conclusion?.tone).toBe("warm");
+    expect(rpt2.report.stage_conclusion?.role_focus_note.length).toBeGreaterThan(10);
 
     // 3. 配置正式通道后模拟第 1 次网络超时（canRetry=true）保持 scheduled，第 2 次重试正常送出
     await app.request("/api/admin/settings/sms-report", {

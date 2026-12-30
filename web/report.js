@@ -8,6 +8,8 @@
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
 
+  const stripTitlePunct = (s) => String(s ?? "").trim().replace(/[。.!！;；:：]+$/g, "");
+
   let toastTimer = null;
   function showToast(msg) {
     const el = $("rptToast");
@@ -45,43 +47,43 @@
   let activeDimKey = "";
   let pickedCoop = new Set(["new_role"]);
 
-  function renderHero() {
+  function renderHeroAndStage() {
     const r = data.report;
     const st = data.review_status;
+    const sc = r.stage_conclusion || null;
 
     $("rptHeaderCode").textContent = data.report_code || "AI REPORT";
     if (r.job_id) $("navHomeLink").href = `/${encodeURIComponent(r.job_id)}`;
-    document.title = `${r.candidate_name}的个人 AI 面试成长报告 · JobAI`;
+    document.title = `${r.candidate_name} · 个人 AI 初面评估报告 · JobAI`;
 
-    let badgeTone = "tone-warm";
-    let badgeText = `AI 初面成长报告 · ${r.job_title}`;
-    let titleHtml = `${esc(r.candidate_name)}，感谢你认真完成<br>这场 <span class="grad-word">AI 实战对话</span>。`;
-    let coopTitle = "期待在未来的某个项目里再次同行";
+    let badgeTone = sc?.tone || "tone-warm";
+    if (!badgeTone.startsWith("tone-")) badgeTone = `tone-${badgeTone}`;
+    let badgeText = `AI 初面评估报告 · ${r.job_title}`;
+    let titleHtml = `${esc(r.candidate_name)}，感谢你参与「${esc(r.job_title)}」<span class="grad-word">AI 初面</span>`;
+    let coopTitle = "期待在未来的合适时机再次同行";
 
     if (st === "hired") {
       badgeTone = "tone-hired";
-      badgeText = `已录用 · 欢迎加入团队`;
-      titleHtml = `欢迎加入我们，${esc(r.candidate_name)}！<br>留存你的 <span class="grad-word">初面纪念报告</span>。`;
-      coopTitle = "新旅程开启 · 一起探索 AI 与业务边界";
+      badgeText = `已录用 · ${r.job_title}`;
+      titleHtml = `欢迎加入我们，${esc(r.candidate_name)}`;
+      coopTitle = "新旅程开启 · 期待一起创造更多成果";
     } else if (st === "first_pending" || st === "first_done" || st === "second_round") {
       badgeTone = "tone-progress";
-      badgeText = st === "second_round" ? `恭喜进入复试 · ${r.job_title}` : `恭喜进入初试 · ${r.job_title}`;
-      titleHtml = `${esc(r.candidate_name)}，恭喜进入下一轮！<br>这是你的 <span class="grad-word">初面能力洞察</span>。`;
-      coopTitle = "保持连接 · 期待下一轮深入交流";
+      badgeText = st === "second_round" ? `已进入复试 · ${r.job_title}` : `已进入初试 · ${r.job_title}`;
+      titleHtml = `${esc(r.candidate_name)}，恭喜进入「${esc(r.job_title)}」<span class="grad-word">下一轮面试</span>`;
+      coopTitle = "保持联系 · 期待接下来的深入交流";
     } else if (st === "agent_done") {
       badgeTone = "tone-pending";
-      badgeText = `AI 初面已完成 · 团队评估中`;
+      badgeText = `AI 初面已完成 · 审阅中`;
+    } else if (st === "rejected") {
+      badgeTone = "tone-warm";
+      badgeText = `AI 初面已完成 · 暂未进入下一轮`;
     }
 
     $("rptStatusBadge").className = `status-badge-gentle ${badgeTone}`;
     $("rptStatusText").textContent = badgeText;
     $("rptDate").textContent = formatDateZh(r.generated_at);
     $("rptTitle").innerHTML = titleHtml;
-    $("rptLetter").innerHTML = (r.opening_paragraphs || []).map((p) => `<p>${esc(p)}</p>`).join("");
-    $("hostAvatar").textContent = (r.host_name || "姚").trim().slice(0, 1) || "姚";
-    $("hostName").textContent = r.host_name || "招聘负责人";
-    $("hostTitle").textContent = r.host_title || "JobAI 招聘团队";
-    $("rptArchetype").innerHTML = `<span>✦</span> ${esc(r.archetype_title || "AI 实战探索者")}`;
 
     const chips = [
       `<span class="meta-chip">岗位 <b>${esc(r.job_title)}</b></span>`,
@@ -90,6 +92,46 @@
       `<span class="meta-chip">完成题数 <b>${Number(r.answered_count || 0)} / ${Number(r.total_questions || 10)} 题</b></span>`,
       r.client_product ? `<span class="meta-chip">工作台 <b>${esc(r.client_product)}</b></span>` : "",
     ];
+    $("rptMetaStrip").innerHTML = chips.filter(Boolean).join("");
+
+    // 当前阶段与评估结论卡片
+    const stageCard = $("stageFitCard");
+    stageCard.className = `stage-fit-card ${badgeTone}`;
+    $("stageFitLabel").textContent = sc?.stage_label || badgeText;
+    $("stageFitHeadline").textContent = stripTitlePunct(
+      sc?.headline ||
+        (st === "rejected"
+          ? "非常认可你在交流中展现的实力，本次暂未与当下岗位需求完全匹配"
+          : "已收到你的初面记录，招聘团队正在认真审阅"),
+    );
+
+    const paragraphs = sc?.summary?.length ? sc.summary : r.opening_paragraphs || [];
+    $("rptLetter").innerHTML = paragraphs.map((p) => `<p>${esc(p)}</p>`).join("");
+
+    const strengthTags = Array.isArray(sc?.strengths_tags) ? sc.strengths_tags : [];
+    const roleFocus = sc?.role_focus_note || "";
+    if (st === "rejected" && (strengthTags.length || roleFocus)) {
+      $("fitFocusGrid").classList.remove("hide");
+      $("fitStrengthBox").classList.toggle("hide", !strengthTags.length);
+      $("fitRoleFocusBox").classList.toggle("hide", !roleFocus);
+      $("fitFocusGrid").classList.toggle("is-single", !strengthTags.length || !roleFocus);
+      $("fitStrengthTags").innerHTML = strengthTags
+        .map((t) => `<span class="fit-strength-tag">${esc(t)}</span>`)
+        .join("");
+      $("fitRoleFocusNote").textContent = roleFocus;
+    } else {
+      $("fitFocusGrid").classList.add("hide");
+    }
+
+    // 推进中与已录用候选人无需展示 Pass 场景的「未来合作池 / 契合新岗位优先联系」卡片
+    const showCoopCard = st === "rejected" || st === "agent_done";
+    $("coopCard").classList.toggle("hide", !showCoopCard);
+
+    $("hostAvatar").textContent = (r.host_name || "招").trim().slice(0, 1) || "招";
+    $("hostName").textContent = r.host_name || "招聘负责人";
+    $("hostTitle").textContent = r.host_title || "JobAI 招聘团队";
+    $("rptArchetype").innerHTML = `<span>✦</span> ${esc(stripTitlePunct(r.archetype_title || "AI 实战实践者"))}`;
+
     if (data.upcoming_schedule?.start_at) {
       const when = new Date(data.upcoming_schedule.start_at).toLocaleString("zh-CN", {
         month: "2-digit",
@@ -97,20 +139,19 @@
         hour: "2-digit",
         minute: "2-digit",
       });
-      chips.push(
-        `<span class="meta-chip" style="border-color:#b7ebd6;background:#eaf8f2;color:#0b7a54">📅 面试时间 <b>${esc(when)}${
-          data.upcoming_schedule.location ? ` · ${esc(data.upcoming_schedule.location)}` : ""
-        }</b></span>`,
-      );
+      $("stageScheduleBadge").textContent = `已约面试：${when}${data.upcoming_schedule.location ? ` · ${data.upcoming_schedule.location}` : ""}`;
+      $("stageScheduleBadge").classList.remove("hide");
+    } else {
+      $("stageScheduleBadge").classList.add("hide");
     }
-    $("rptMetaStrip").innerHTML = chips.filter(Boolean).join("");
-    $("coopTitle").textContent = coopTitle;
+
+    $("coopTitle").textContent = stripTitlePunct(coopTitle);
     $("coopDesc").textContent = r.closing_note || "";
   }
 
   function renderRings() {
     const showPct = data.show_percentage !== false;
-    const rad = 28;
+    const rad = 25;
     const circ = 2 * Math.PI * rad;
     $("ringGrid").innerHTML = (data.report.modules || [])
       .map((m) => {
@@ -121,9 +162,9 @@
         return `<article class="ring-card">
           <div class="ring-card-row">
             <div class="ring-svg-box">
-              <svg viewBox="0 0 72 72" aria-hidden="true">
-                <circle cx="36" cy="36" r="${rad}" fill="none" stroke="${esc(m.soft)}" stroke-width="7"/>
-                <circle class="ring-progress" cx="36" cy="36" r="${rad}" fill="none" stroke="${esc(m.color)}" stroke-width="7"
+              <svg viewBox="0 0 64 64" aria-hidden="true">
+                <circle cx="32" cy="32" r="${rad}" fill="none" stroke="${esc(m.soft)}" stroke-width="6.5"/>
+                <circle class="ring-progress" cx="32" cy="32" r="${rad}" fill="none" stroke="${esc(m.color)}" stroke-width="6.5"
                   stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/>
               </svg>
               <div class="ring-center">
@@ -132,7 +173,7 @@
               </div>
             </div>
             <div class="ring-info">
-              <h3>${esc(m.label)}</h3>
+              <h3>${esc(stripTitlePunct(m.label))}</h3>
               <span class="ring-tier" style="background:${esc(m.soft)};color:${esc(m.color)}">${esc(m.tier)}</span>
             </div>
           </div>
@@ -154,7 +195,7 @@
     }
 
     const showPct = data.show_percentage !== false;
-    const W = 430, H = 340, cx = W / 2, cy = H / 2 + 4, R = 108;
+    const W = 460, H = 348, cx = W / 2, cy = H / 2 + 4, R = 112;
     const n = dims.length;
     const pt = (idx, ratio) => {
       const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / n;
@@ -175,7 +216,7 @@
       axes += `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#e9edf4" stroke-width="1"/>`;
       const [lx, ly] = pt(i, 1.24);
       const anchor = Math.abs(lx - cx) < 14 ? "middle" : lx > cx ? "start" : "end";
-      axes += `<text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="${anchor}" font-size="${isSel ? "11.5" : "10.8"}"
+      axes += `<text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="${anchor}" font-size="${isSel ? "12" : "11"}"
         font-weight="${isSel ? "700" : "500"}" fill="${isSel ? "#0f62fe" : dimmed ? "#b7c0ce" : "#3b4354"}"
         style="cursor:pointer" data-dim-pick="${esc(d.key)}">${esc(d.label)}</text>`;
     });
@@ -222,7 +263,7 @@
 
     $("radarLegend").innerHTML = `
       <span><i class="leg-dot" style="background:#0f62fe"></i>你的能力轮廓</span>
-      ${hasBench ? `<span><i class="leg-dash"></i>同期候选人结构参考</span>` : ""}
+      ${hasBench ? `<span><i class="leg-dash"></i>同期候选人均值参考</span>` : ""}
     `;
 
     $("radarSvg")
@@ -259,8 +300,8 @@
             <div class="dim-acc-left">
               <span class="dim-acc-dot" style="background:${esc(m.color)}"></span>
               <div class="dim-acc-title">
-                <strong>${esc(m.label)}</strong>
-                <span>包含 ${items.length} 项细分维度 · ${esc(m.tier)}</span>
+                <strong>${esc(stripTitlePunct(m.label))}</strong>
+                <span>${items.length} 项细分维度 · ${esc(m.tier)}</span>
               </div>
             </div>
             <div class="dim-acc-right">
@@ -292,17 +333,21 @@
   function renderPacing() {
     const items = data.report.pacing || [];
     const valid = items.filter((i) => i.secs != null && !i.skipped);
+    if (!valid.length && !data.report.pacing_insight) {
+      $("pacingSection").classList.add("hide");
+      return;
+    }
     if (!valid.length) {
       $("pacingSvg").classList.add("hide");
       $("pacingLegend").classList.add("hide");
     } else {
-      const W = 440, H = 128;
-      const pad = { top: 20, right: 8, bottom: 26, left: 8 };
+      const W = 560, H = 132;
+      const pad = { top: 22, right: 10, bottom: 26, left: 10 };
       const plotW = W - pad.left - pad.right;
       const plotH = H - pad.top - pad.bottom;
       const maxS = Math.max(90, ...valid.map((p) => Number(p.secs || 0)));
       const step = plotW / Math.max(1, items.length);
-      const bw = Math.min(22, step * 0.56);
+      const bw = Math.min(28, step * 0.54);
 
       $("pacingSvg").innerHTML = items
         .map((it, idx) => {
@@ -313,8 +358,8 @@
           return `
             <g style="cursor:pointer" data-pacing-idx="${idx}">
               <rect x="${(cx - bw / 2).toFixed(1)}" y="${(pad.top + plotH - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="6" fill="${fill}" opacity="${it.secs != null && !it.skipped ? "0.88" : "0.35"}"/>
-              <text x="${cx.toFixed(1)}" y="${(pad.top + plotH - h - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="#697386" class="tabular">${esc(lbl)}</text>
-              <text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="#475569" font-weight="600">${esc(it.slot)}</text>
+              <text x="${cx.toFixed(1)}" y="${(pad.top + plotH - h - 5).toFixed(1)}" text-anchor="middle" font-size="10.5" fill="#697386" class="tabular">${esc(lbl)}</text>
+              <text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="11.5" fill="#475569" font-weight="600">${esc(it.slot)}</text>
             </g>`;
         })
         .join("");
@@ -325,8 +370,8 @@
           g.addEventListener("click", () => {
             const it = items[Number(g.dataset.pacingIdx)];
             if (!it) return;
-            const modeText = it.mode === "voice" ? "语音表达" : "文字深度作答";
-            showToast(it.secs != null ? `${it.slot} ${it.name}：思考耗时 ${it.secs} 秒（${modeText}）` : `${it.slot} ${it.name}`);
+            const modeText = it.mode === "voice" ? "语音作答" : "文字作答";
+            showToast(it.secs != null ? `${it.slot} ${it.name}：耗时 ${it.secs} 秒（${modeText}）` : `${it.slot} ${it.name}`);
           });
         });
     }
@@ -334,26 +379,19 @@
     $("pacingInsight").innerHTML = `<span aria-hidden="true">✦</span><span>${esc(data.report.pacing_insight || "")}</span>`;
   }
 
-  function renderHighlightsAndGrowth() {
-    $("highlightsGrid").innerHTML = (data.report.highlights || [])
+  function renderHighlights() {
+    const list = data.report.highlights || [];
+    if (!list.length) {
+      $("highlightsSection").classList.add("hide");
+      return;
+    }
+    $("highlightsGrid").innerHTML = list
       .map(
         (h) => `<article class="hl-card">
           <span class="hl-num">${esc(h.num)}</span>
-          <h4>${esc(h.title)}</h4>
+          <h4>${esc(stripTitlePunct(h.title))}</h4>
           <p>${esc(h.detail)}</p>
           ${h.quote ? `<div class="hl-quote">${esc(h.quote)}</div>` : ""}
-        </article>`,
-      )
-      .join("");
-
-    $("growthList").innerHTML = (data.report.growth_tips || [])
-      .map(
-        (g, idx) => `<article class="growth-item">
-          <span class="growth-ico">0${idx + 1}</span>
-          <div>
-            <h4>${esc(g.title)}</h4>
-            <p>${esc(g.action)}</p>
-          </div>
         </article>`,
       )
       .join("");
@@ -374,7 +412,7 @@
       });
     if (data.coop_interest) {
       $("coopSubmitBtn").classList.add("is-done");
-      $("coopSubmitLabel").textContent = "已记录你的未来合作意向，期待再次同行";
+      $("coopSubmitLabel").textContent = "已记录未来合作意向";
     }
     if (data.feedback_rating) {
       $("npsBtns")
@@ -412,11 +450,11 @@
     drawRoundRect(ctx, 48, 48, 36, 36, 10); ctx.fill();
     ctx.fillStyle = "#ffffff";
     ctx.font = "700 18px -apple-system, PingFang SC, sans-serif";
-    ctx.textAlign = "center"; ctx.fillText("猎", 66, 72);
+    ctx.textAlign = "center"; ctx.fillText("J", 66, 72);
     ctx.textAlign = "left";
     ctx.fillStyle = "#16181d";
     ctx.font = "700 22px -apple-system, PingFang SC, sans-serif";
-    ctx.fillText("JobAI · AI 初面成长报告", 98, 74);
+    ctx.fillText("JobAI · AI 初面评估报告", 98, 74);
     ctx.fillStyle = "#8e98a8";
     ctx.font = "500 16px SF Mono, Menlo, monospace";
     ctx.textAlign = "right";
@@ -424,8 +462,8 @@
 
     ctx.textAlign = "left";
     ctx.fillStyle = "#16181d";
-    ctx.font = "700 38px -apple-system, PingFang SC, sans-serif";
-    ctx.fillText(`${r.candidate_name} · ${r.archetype_title}`.slice(0, 20), 48, 156);
+    ctx.font = "700 36px -apple-system, PingFang SC, sans-serif";
+    ctx.fillText(`${r.candidate_name} · ${stripTitlePunct(r.archetype_title)}`.slice(0, 22), 48, 156);
     ctx.fillStyle = "#697386";
     ctx.font = "500 20px -apple-system, PingFang SC, sans-serif";
     ctx.fillText(`${r.job_title} · ${r.track_label} · ${r.client_product || "AI 工作台"}`.slice(0, 34), 48, 194);
@@ -484,14 +522,21 @@
       });
     }
 
-    // 底部深空卡片
+    // 底部深空卡片（按当前招聘阶段动态适配文案，无末尾句号）
+    const st = data.review_status;
+    const footerBanner =
+      st === "hired"
+        ? "欢迎加入团队，期待一起创造更多成果"
+        : st === "first_pending" || st === "first_done" || st === "second_round"
+          ? "恭喜通过 AI 初面，期待下一轮深入交流"
+          : "感谢认真参与，期待未来合适时机再次同行";
     ctx.fillStyle = "#111520";
     drawRoundRect(ctx, 48, 876, W - 96, 132, 24); ctx.fill();
     ctx.textAlign = "left";
     ctx.fillStyle = "#7ea8ff"; ctx.font = "600 15px SF Mono, Menlo, monospace";
-    ctx.fillText("LIEKAN HIRE AGENT · KEEP IN TOUCH", 78, 916);
+    ctx.fillText("JOBAI HIRE AGENT · EVALUATION REPORT", 78, 916);
     ctx.fillStyle = "#ffffff"; ctx.font = "600 22px -apple-system, PingFang SC, sans-serif";
-    ctx.fillText("感谢认真赴约，期待在未来项目里再次同行。", 78, 956);
+    ctx.fillText(footerBanner, 78, 956);
     ctx.fillStyle = "#9aa7be"; ctx.font = "500 16px -apple-system, PingFang SC, sans-serif";
     ctx.fillText(`JobAI · ${location.host}/result`, 78, 988);
   }
@@ -537,8 +582,8 @@
         });
         if (!res.ok) throw new Error("保存失败，请稍后重试");
         btn.classList.add("is-done");
-        $("coopSubmitLabel").textContent = "已记录你的未来合作意向，期待再次同行";
-        showToast("已同步至精选人才与合作池，有契合机会将优先联系你");
+        $("coopSubmitLabel").textContent = "已记录未来合作意向";
+        showToast("已同步至精选人才合作池，有契合机会将优先联系你");
       } catch (err) {
         showToast(err.message || "网络波动，请稍后重试");
       } finally {
@@ -560,7 +605,7 @@
               headers: { "content-type": "application/json" },
               body: JSON.stringify({ rating }),
             });
-            showToast("感谢你的反馈，我们会持续把候选人体验做得更温暖！");
+            showToast("感谢你的反馈，已收到");
           } catch {
             showToast("反馈记录失败，请稍后再试");
           }
@@ -577,7 +622,7 @@
     });
     $("downloadShareCardBtn").addEventListener("click", () => {
       const a = document.createElement("a");
-      a.download = `JobAI面试成长报告-${data.report.candidate_name || "个人"}.png`;
+      a.download = `JobAI初面评估报告-${data.report.candidate_name || "个人"}.png`;
       a.href = $("shareCardCanvas").toDataURL("image/png");
       a.click();
       showToast("已保存个人 AI 能力卡片 PNG");
@@ -599,8 +644,8 @@
       const res = await fetch(`/api/v1/reports/${encodeURIComponent(token)}`);
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.report) {
-        $("rptErrorTitle").textContent = "未找到对应的个人面试报告";
-        $("rptErrorDesc").textContent = body.error?.message || "请确认链接完整，或前往进度查询页输入姓名/手机号重新获取。";
+        $("rptErrorTitle").textContent = "未找到对应的个人评估报告";
+        $("rptErrorDesc").textContent = body.error?.message || "请确认链接完整，或前往进度查询页输入姓名或手机号重新获取。";
         $("rptLoading").classList.add("hide");
         $("rptError").classList.remove("hide");
         return;
@@ -609,12 +654,12 @@
       $("rptLoading").classList.add("hide");
       $("rptMain").classList.remove("hide");
       $("btnSaveImage").classList.remove("hide");
-      renderHero();
+      renderHeroAndStage();
       renderRings();
       renderRadar();
       renderDimAccordions();
       renderPacing();
-      renderHighlightsAndGrowth();
+      renderHighlights();
       syncCoopAndNps();
       bindEvents(token);
     } catch {
