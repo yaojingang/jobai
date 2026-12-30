@@ -86,10 +86,10 @@
                   ? "tone-warm"
                   : "tone-pending";
           const actionHtml = rec.has_report && rec.report_url
-            ? `<a class="lookup-submit" href="${esc(rec.report_url)}" style="height:42px;font-size:13.5px;width:auto">查看我的个人 AI 面试成长报告 →</a>`
+            ? `<a class="lookup-submit" href="${esc(rec.report_url)}" style="height:42px;font-size:13.5px;width:auto">查看个人 AI 初面评估报告 →</a>`
             : rec.review_status === "pending_agent"
               ? `<a class="lookup-submit" href="/${encodeURIComponent(rec.job_id || "geo-ops")}#start" style="height:42px;font-size:13.5px;width:auto">前往完成 AI 初面 →</a>`
-              : `<span style="font-size:12.5px;color:var(--r-sub)">评估完成后将自动为您开放个人 AI 面试成长报告</span>`;
+              : `<span style="font-size:12.5px;color:var(--r-sub)">评估完成后将自动开放个人 AI 初面评估报告</span>`;
           return `<article class="res-card">
             <div class="res-head">
               <div class="res-who">

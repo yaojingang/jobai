@@ -213,7 +213,7 @@ describe("个人 AI 面试成长报告脱敏温和引擎与路由保留字", () 
     expect(cleaned).not.toMatch(/Bar Raiser|代写|We 陷阱|风控扣分|E1|弱证|证据封顶|淘汰线/);
   });
 
-  it("确定性温和报告引擎生成完整的三维能力环、11维轮廓、节奏、亮点与建议（零敏感字段）", () => {
+  it("确定性报告引擎生成完整的阶段结论、三维能力环、11维轮廓、节奏与亮点（无句号标题、无说教建议、无提示词/风控泄露）", () => {
     const sub = makeSubmission("GEO-8K2M9A");
     const ctx: ReportSourceContext = {
       sessionId: 1,
@@ -262,9 +262,65 @@ describe("个人 AI 面试成长报告脱敏温和引擎与路由保留字", () 
     expect(report.modules).toHaveLength(3);
     expect(report.dimensions).toHaveLength(11);
     expect(report.highlights).toHaveLength(3);
-    expect(report.growth_tips).toHaveLength(3);
+    expect(report.growth_tips ?? []).toHaveLength(0);
+    expect(report.stage_conclusion).toBeDefined();
+    expect(report.stage_conclusion?.tone).toBe("warm");
+    expect(report.stage_conclusion?.stage_label).toContain("暂未进入下一轮");
+    expect(report.stage_conclusion?.headline).not.toMatch(/[。.!！]$/);
+    expect(report.stage_conclusion?.strengths_tags.length).toBeGreaterThanOrEqual(2);
+    expect(report.stage_conclusion?.role_focus_note.length).toBeGreaterThan(10);
+    expect(report.archetype_title).not.toMatch(/[。.!！]$/);
+    for (const h of report.highlights) {
+      expect(h.title).not.toMatch(/[。.!！]$/);
+    }
     expect(report.duration_seconds).toBe(750);
     const serialized = JSON.stringify(report);
-    expect(serialized).not.toMatch(/Bar Raiser|credibility_penalty|hurdle_failures|风控|扣分/);
+    expect(serialized).not.toMatch(/Bar Raiser|credibility_penalty|hurdle_failures|风控|扣分|温和建议|温和解读|脱敏生成/);
+  });
+
+  it("低分候选人不透出内部第三人称负面评语，不将低分维度虚标为突出优势或AI驱动型称号", () => {
+    const sub = makeSubmission("GEO-LOW123");
+    const ctx: ReportSourceContext = {
+      sessionId: 9,
+      code: "GEO-LOW123",
+      candidateName: "王可",
+      jobId: "geo-ops",
+      jobTitle: "GEO 运营",
+      hostName: "招聘负责人",
+      hostTitle: "JobAI 招聘团队负责人",
+      clientProduct: "ChatGPT",
+      briefVersion: "2026-12-07.3",
+      startedAt: new Date("2026-12-29T06:00:00Z"),
+      submittedAt: new Date("2026-12-29T06:08:00Z"),
+      submission: sub,
+      aiPoints: 8,
+      opsPoints: 8,
+      thinkingPoints: 5,
+      total: 21,
+      scoringVersion: "v2.1",
+      dimensions: [
+        { key: "ai_case_authenticity", module: "ai", label: "案例真实性", score: 2, scale_max: 10, evidence: ["我经常用AI"] },
+        { key: "ai_toolization", module: "ai", label: "工具化程度", score: 2, scale_max: 10, evidence: ["主要用各种AI工具"] },
+        { key: "ops_1", module: "ops", label: "目标拆解", score: 2, scale_max: 10, evidence: [] },
+      ],
+      llmOutput: {
+        ops_track_confirmed: "content_growth",
+        module_max: { ai: 40, ops: 42, thinking: 18 },
+        highlights: [
+          "候选人声称有内容运营经验，但未提供可验证细节。",
+          "能意识到使用 AI 提升效率，但缺乏具体执行方案。",
+        ],
+      },
+      dimAvgs: {},
+      reviewStatus: "rejected",
+      rejectedStage: "agent_done",
+    };
+
+    const report = buildDeterministicReportPayload(ctx);
+    expect(report.archetype_title).not.toContain("AI 驱动型");
+    expect(report.stage_conclusion?.strengths_tags).toEqual([]);
+    const hlText = JSON.stringify(report.highlights);
+    expect(hlText).not.toMatch(/候选人声称|未提供可验证细节|缺乏具体执行方案|尚未沉淀/);
+    expect(report.highlights).toHaveLength(3);
   });
 });

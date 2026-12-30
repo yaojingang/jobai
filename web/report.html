@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>个人 AI 面试成长报告 · JobAI 招聘</title>
-<meta name="description" content="JobAI 候选人专属 AI 初面成长报告：三维能力概览、11 维能力轮廓、对话节奏与成长建议。">
+<title>个人 AI 初面评估报告 · JobAI</title>
+<meta name="description" content="JobAI 候选人个人 AI 初面评估报告：当前阶段结论、三维能力概览、多维能力轮廓与对话亮点记录。">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#fbfbfd">
 <meta property="og:type" content="website">
-<meta property="og:title" content="我的个人 AI 面试成长报告 · JobAI">
-<meta property="og:description" content="基于 AI 初面真实对话生成的专属多维能力洞察与成长建议。">
+<meta property="og:title" content="个人 AI 初面评估报告 · JobAI">
+<meta property="og:description" content="基于 AI 初面真实对话整理的多维能力画像与阶段评估说明。">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f62fe'/%3E%3Cpath d='M16 7 7 11.5 16 16l9-4.5L16 7zm-9 9.5L16 21l9-4.5m-18 4L16 25l9-4.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/assets/report.css">
 </head>
@@ -42,7 +42,7 @@
   <!-- 异常或不存在态 -->
   <div id="rptError" class="rpt-state-card hide" role="alert">
     <h2 id="rptErrorTitle">暂时无法打开这份报告</h2>
-    <p id="rptErrorDesc">报告链接可能已失效、尚未生成完成，或已超过数据保存期限。你也可以前往进度查询页凭姓名或手机号重新查找。</p>
+    <p id="rptErrorDesc">报告链接可能已失效、尚未生成完成，或已超过数据保存期限。你也可以前往进度查询页输入姓名或手机号重新查找。</p>
     <a class="lookup-submit" href="/result" style="display:inline-flex;width:auto">前往进度与报告查询 →</a>
   </div>
 
@@ -52,28 +52,55 @@
       <div class="hero-kicker-row">
         <span class="status-badge-gentle tone-warm" id="rptStatusBadge">
           <span class="status-dot"></span>
-          <span id="rptStatusText">AI 初面成长报告</span>
+          <span id="rptStatusText">AI 初面评估报告</span>
         </span>
         <span class="hero-date" id="rptDate"></span>
       </div>
 
       <h1 class="rpt-hero-title" id="rptTitle"></h1>
 
-      <div class="letter-card">
+      <div class="meta-strip" id="rptMetaStrip"></div>
+    </section>
+
+    <!-- 当前阶段与评估结论 -->
+    <section class="r-section r-section-first">
+      <div class="r-sec-head">
+        <div>
+          <div class="r-kicker">CURRENT STAGE &amp; FIT</div>
+          <h2 class="r-sec-title">当前阶段与评估结论</h2>
+        </div>
+      </div>
+
+      <div class="stage-fit-card tone-warm" id="stageFitCard">
+        <div class="stage-fit-top">
+          <span class="stage-fit-pill" id="stageFitLabel"></span>
+          <div class="archetype-pill" id="rptArchetype"></div>
+        </div>
+        <h3 class="stage-fit-headline" id="stageFitHeadline"></h3>
         <div class="letter-text" id="rptLetter"></div>
+
+        <div class="fit-focus-grid hide" id="fitFocusGrid">
+          <div class="fit-focus-box" id="fitStrengthBox">
+            <div class="fit-focus-label">对话中展现的突出优势</div>
+            <div class="fit-strength-tags" id="fitStrengthTags"></div>
+          </div>
+          <div class="fit-focus-box" id="fitRoleFocusBox">
+            <div class="fit-focus-label">本轮岗位当下需求侧重</div>
+            <p class="fit-focus-text" id="fitRoleFocusNote"></p>
+          </div>
+        </div>
+
         <div class="letter-foot">
           <div class="founder-sig">
-            <div class="founder-ava" id="hostAvatar">姚</div>
+            <div class="founder-ava" id="hostAvatar">招</div>
             <div class="founder-meta">
               <strong id="hostName">招聘负责人</strong>
               <span id="hostTitle">JobAI 招聘团队</span>
             </div>
           </div>
-          <div class="archetype-pill" id="rptArchetype"></div>
+          <span class="stage-fit-schedule hide" id="stageScheduleBadge"></span>
         </div>
       </div>
-
-      <div class="meta-strip" id="rptMetaStrip"></div>
     </section>
 
     <section class="r-section">
@@ -81,7 +108,6 @@
         <div>
           <div class="r-kicker">CORE DIMENSIONS</div>
           <h2 class="r-sec-title">三维能力概览</h2>
-          <div class="r-sec-sub">基于你初面原话与真实案例提炼的个人能力能量分布</div>
         </div>
       </div>
       <div class="ring-grid" id="ringGrid"></div>
@@ -92,7 +118,6 @@
         <div>
           <div class="r-kicker">CAPABILITY PROFILE</div>
           <h2 class="r-sec-title">核心能力轮廓图谱</h2>
-          <div class="r-sec-sub">点击任意节点或切换模块，查看你在该维度的温和解读</div>
         </div>
         <div class="radar-filter-row" id="radarFilters">
           <button class="seg-chip is-on" type="button" data-rf="all">全部维度</button>
@@ -104,7 +129,7 @@
 
       <div class="apple-card">
         <div class="radar-stage">
-          <svg class="radar-svg" id="radarSvg" viewBox="0 0 430 340" role="img" aria-label="能力轮廓雷达图"></svg>
+          <svg class="radar-svg" id="radarSvg" viewBox="0 0 460 348" role="img" aria-label="能力轮廓雷达图"></svg>
           <div class="radar-legend" id="radarLegend"></div>
           <div class="radar-inspector" id="radarInspector"></div>
         </div>
@@ -116,7 +141,6 @@
         <div>
           <div class="r-kicker">DETAILED BREAKDOWN</div>
           <h2 class="r-sec-title">分模块能力明细</h2>
-          <div class="r-sec-sub">按模块展开浏览，保留正向表现关键词与温和建议</div>
         </div>
       </div>
       <div class="dim-group-list" id="dimGroupList"></div>
@@ -127,43 +151,31 @@
         <div>
           <div class="r-kicker">INTERVIEW RHYTHM</div>
           <h2 class="r-sec-title">对话节奏与思考投入</h2>
-          <div class="r-sec-sub">你在每一道题上的思考驻留与表达方式分布</div>
         </div>
       </div>
       <div class="apple-card">
-        <svg class="pacing-svg" id="pacingSvg" viewBox="0 0 440 128" role="img" aria-label="答题节奏分布图"></svg>
+        <svg class="pacing-svg" id="pacingSvg" viewBox="0 0 560 132" role="img" aria-label="答题节奏分布图"></svg>
         <div class="radar-legend" style="margin-top:8px" id="pacingLegend">
-          <span><i class="leg-dot" style="background:#0f62fe"></i>文字深度作答</span>
-          <span><i class="leg-dot" style="background:#0e9f6e"></i>语音自然表达</span>
+          <span><i class="leg-dot" style="background:#0f62fe"></i>文字作答</span>
+          <span><i class="leg-dot" style="background:#0e9f6e"></i>语音作答</span>
         </div>
         <div class="pacing-insight" id="pacingInsight"></div>
       </div>
     </section>
 
-    <section class="r-section">
+    <section class="r-section" id="highlightsSection">
       <div class="r-sec-head">
         <div>
           <div class="r-kicker">YOUR HIGHLIGHTS</div>
-          <h2 class="r-sec-title">对话中令我们印象深刻的亮点</h2>
+          <h2 class="r-sec-title">对话中的突出亮点</h2>
         </div>
       </div>
       <div class="bento-grid" id="highlightsGrid"></div>
     </section>
 
-    <section class="r-section">
-      <div class="r-sec-head">
-        <div>
-          <div class="r-kicker">GROWTH COMPASS</div>
-          <h2 class="r-sec-title">给下一步进阶的温和建议</h2>
-          <div class="r-sec-sub">聚焦可落地的放大杠杆，愿这份复盘助你在下一段旅程走得更稳</div>
-        </div>
-      </div>
-      <div class="growth-list" id="growthList"></div>
-    </section>
-
     <section class="coop-card" id="coopCard">
       <div class="coop-kicker">KEEP IN TOUCH · FUTURE COLLABORATION</div>
-      <h3 id="coopTitle">期待在未来的某个项目里再次同行</h3>
+      <h3 id="coopTitle">期待在未来的合适时机再次同行</h3>
       <p id="coopDesc"></p>
       <div class="coop-tags" id="coopTags">
         <button type="button" class="coop-tag is-picked" data-coop="new_role">✓ 契合新岗位优先联系</button>
@@ -173,7 +185,7 @@
       </div>
       <div class="coop-actions">
         <button type="button" class="coop-btn" id="coopSubmitBtn">
-          <span id="coopSubmitLabel">留存我的未来合作意向</span>
+          <span id="coopSubmitLabel">留存未来合作意向</span>
           <span aria-hidden="true">→</span>
         </button>
         <div class="coop-links">
@@ -184,26 +196,26 @@
     </section>
 
     <div class="nps-bar">
-      <span>这份个人 AI 面试报告对你有帮助吗？</span>
+      <span>这份评估报告对你了解本次面试有帮助吗？</span>
       <div class="nps-btns" id="npsBtns">
-        <button type="button" class="nps-btn" data-nps="helpful">✨ 很有启发</button>
-        <button type="button" class="nps-btn" data-nps="warm">💙 体验很暖心</button>
-        <button type="button" class="nps-btn" data-nps="neutral">💡 还可以更细</button>
+        <button type="button" class="nps-btn" data-nps="helpful">很有参考价值</button>
+        <button type="button" class="nps-btn" data-nps="warm">清晰透明</button>
+        <button type="button" class="nps-btn" data-nps="neutral">期待更详细</button>
       </div>
     </div>
 
     <footer class="rpt-footer">
-      <div>本报告由 JobAI 招聘 Agent 基于你的初面原话脱敏生成，仅限本人查看 · 完整联系方式已做隐私加密</div>
-      <div>© JobAI · 尊重每一位认真赴约的候选人</div>
+      <div>本报告基于你的初面记录整理，仅供本人查阅 · 个人联系方式已加密保护</div>
+      <div>© JobAI</div>
     </footer>
   </article>
 </main>
 
-<!-- Canvas Apple 质感个人能力卡片预览弹窗 -->
+<!-- Canvas 个人能力卡片预览弹窗 -->
 <div class="share-modal hide" id="shareCardModal" role="dialog" aria-modal="true" aria-label="保存个人 AI 能力卡片">
   <div class="share-modal-card">
     <div class="share-modal-head">
-      <strong>个人 AI 能力卡片（长按或下载保存）</strong>
+      <strong>个人 AI 能力卡片</strong>
       <button type="button" class="r-pill-btn" id="closeShareModal">关闭</button>
     </div>
     <canvas class="share-canvas" id="shareCardCanvas" width="750" height="1060"></canvas>

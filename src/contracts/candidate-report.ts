@@ -154,7 +154,16 @@ export interface CandidateReportGrowthTip {
   action: string;
 }
 
-/** 面向候选人的完全脱敏、温暖鼓励版 AI 面试成长报告（绝不含任何内部风控/扣分/反证字段） */
+export interface CandidateReportStageConclusion {
+  stage_label: string;
+  tone: "warm" | "progress" | "hired" | "pending";
+  headline: string;
+  summary: string[];
+  strengths_tags: string[];
+  role_focus_note: string;
+}
+
+/** 面向候选人的个人 AI 初面评估报告（与后台内部风控/扣分/反证字段完全隔离） */
 export interface CandidateReportPayload {
   schema_version: "candidate_report.v1";
   generated_at: string;
@@ -171,20 +180,24 @@ export interface CandidateReportPayload {
   answered_count: number;
   total_questions: number;
   archetype_title: string;
+  stage_conclusion?: CandidateReportStageConclusion;
   opening_paragraphs: string[];
   modules: CandidateReportModuleCard[];
   dimensions: CandidateReportDimensionItem[];
   pacing: CandidateReportPacingItem[];
   pacing_insight: string;
   highlights: CandidateReportHighlight[];
-  growth_tips: CandidateReportGrowthTip[];
+  growth_tips?: CandidateReportGrowthTip[];
   closing_note: string;
 }
 
-/** LLM 生成温和改写稿的严格输出 Schema */
+/** LLM 生成候选人报告的严格输出 Schema */
 export const CandidateReportAiDraftSchema = z.object({
   archetype_title: z.string().trim().min(2).max(24),
-  opening_paragraphs: z.array(z.string().trim().min(10).max(240)).min(1).max(3),
+  opening_paragraphs: z.array(z.string().trim().min(10).max(240)).min(1).max(3).optional().default([]),
+  stage_headline: z.string().trim().min(6).max(60).optional(),
+  stage_summary: z.array(z.string().trim().min(10).max(260)).min(1).max(2).optional(),
+  role_focus_note: z.string().trim().max(180).optional(),
   module_notes: z.object({
     ai: z.string().trim().min(8).max(160),
     ops: z.string().trim().min(8).max(160),
@@ -215,8 +228,9 @@ export const CandidateReportAiDraftSchema = z.object({
         action: z.string().trim().min(12).max(240),
       }),
     )
-    .min(2)
-    .max(3),
+    .max(3)
+    .optional()
+    .default([]),
   closing_note: z.string().trim().min(10).max(200),
 });
 

@@ -14,6 +14,7 @@ import { getSmsReportConfig, maskPhone } from "../services/aliyun-sms.js";
 import { fullPrompt, shortPrompt } from "../services/brief.js";
 import {
   buildOpeningParagraphsForStage,
+  buildStageConclusionForStage,
   generateAndSaveCandidateReport,
   type StoredCandidateReport,
 } from "../services/candidate-report.js";
@@ -847,12 +848,12 @@ export function publicApi(deps: AppDeps) {
     if (opts.status === "rejected") {
       if (opts.hasSubmission) {
         return {
-          badge_label: "AI 初面已完成 · 暂不推进",
+          badge_label: "AI 初面已完成 · 暂未进入下一轮",
           tone: "warm",
           message: `感谢你认真完成「${opts.jobTitle}」AI 初面。结合当前阶段岗位侧重，本次暂未进入下一轮。${
             opts.hasReport
-              ? "我们已为你准备好专属《个人 AI 面试成长报告》，并将你纳入精选人才与未来合作池，欢迎查阅报告。"
-              : "个人 AI 面试成长报告正在整理中，稍后刷新即可查看。"
+              ? "我们已为你准备好个人 AI 初面评估报告，欢迎查阅。"
+              : "个人 AI 初面评估报告正在整理中，稍后刷新即可查看。"
           }`,
         };
       }
@@ -1145,7 +1146,7 @@ export function publicApi(deps: AppDeps) {
       )
       .catch(() => {});
 
-    // 防阶段变更文案错位：若候选人当前漏斗阶段已变化（例如由初试推进转为 Pass），实时对齐开场白语境
+    // 防阶段变更文案错位：若候选人当前漏斗阶段已变化或旧报告缺少 stage_conclusion，实时对齐开场白与阶段结论模块
     const alignedReport = { ...rep.payload };
     const stageChanged =
       alignedReport.generated_for_status &&
@@ -1158,6 +1159,15 @@ export function publicApi(deps: AppDeps) {
         rep.review_status,
         rep.rejected_stage,
       );
+    }
+    if (stageChanged || !alignedReport.stage_conclusion) {
+      alignedReport.stage_conclusion = buildStageConclusionForStage({
+        jobTitle: rep.job_title || alignedReport.job_title,
+        reviewStatus: rep.review_status,
+        rejectedStage: rep.rejected_stage,
+        modules: alignedReport.modules,
+        dimensions: alignedReport.dimensions,
+      });
     }
 
     c.header("cache-control", "private, no-store");
